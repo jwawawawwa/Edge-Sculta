@@ -64,6 +64,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-edgetools"
+version = "0.1.0"
+dependencies = [
+ "sculta-cad",
+ "sculta-core",
+ "sculta-lang",
+ "sculta-print",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sculta-lang"
 version = "0.4.6"
 dependencies = [

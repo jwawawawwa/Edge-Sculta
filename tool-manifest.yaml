@@ -1,0 +1,250 @@
+apiVersion: edgetools.io/v1alpha1
+kind: ToolManifest
+metadata:
+  id: edgetools-sculta-rs
+  version: "0.1.1"
+  title: "Sculta Pure-Rust Headless 3D CAD, Modeling & DFM Engine"
+  summary: "Zero-dependency pure-Rust headless 3D polyhedral & analytic B-Rep modeling engine with 4 bounded actions (build, inspect, dfm, reference): declarative Sculta-Pipe CAD modeling, watertight CSG booleans, multi-format export (GLB/STEP/3MF/STL/OBJ/PNG/SVG), STEP/mesh feature inspection, 3D printing & CNC DFM audits, and ISO 286 tolerance/fastener lookup."
+  channel: official-open-source
+  license: GPL-3.0-or-later
+  repository: https://github.com/wrong-nebula/sculta
+runtime:
+  protocol: cli-json
+  image: ghcr.io/jwawawawwa/edgetools-sculta-rs@sha256:f4215154820534fd601e049157f31b2f739fdfb3e9893cfaf2faa99e0f6060e8
+  keepWarm: false
+  entrypoint:
+    - /usr/local/bin/edgetools-sculta-rs
+caching:
+  ttlSeconds: 86400
+permissions:
+  network:
+    mode: none
+    allowHosts: []
+    allowPorts: []
+  llm:
+    allowGateway: false
+  filesystem:
+    readOnlyRoot: true
+    workspaceMount: /workspace
+  resources:
+    cpuMillicores: 500
+    memoryMB: 256
+    timeoutSeconds: 30
+inputSchema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum:
+        - build
+        - inspect
+        - dfm
+        - reference
+      default: build
+      description: "Action: 'build' (model/convert + export, default when code given), 'inspect' (invariants/CAD features/STEP/lint/probe, default on input_file), 'dfm' (3D print or CNC audit), 'reference' (spec/printers/materials/heat_inserts/iso_fit/fastener)."
+    code:
+      type: string
+      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; [e for i in range(n)]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
+    input_file:
+      type: string
+      description: "Optional staged input path or filename inside EDGETOOLS_INPUT_DIR (/inputs): .sculta, .step/.stp, .glb, .obj, or .stl (auto-selects sole file in /inputs when omitted)."
+    outputs:
+      type: array
+      maxItems: 8
+      items:
+        type: string
+      description: "Flat output filenames written to /outputs (.glb, .step, .3mf, .stl, .obj, .png, .svg). Omit on build for default ['model.glb','preview.png'] or on dfm(print) for ['dfm_heatmap.png']; pass [] for stdout-only."
+    output_dir:
+      type: string
+      description: "Optional output directory override (defaults to EDGETOOLS_OUTPUT_DIR / /outputs)."
+    dialect:
+      type: string
+      enum:
+        - pipe
+        - compact
+      default: pipe
+      description: "Modeling dialect (default: pipe)."
+    unit:
+      type: string
+      enum:
+        - auto
+        - m
+        - cm
+        - mm
+        - um
+        - in
+        - ft
+      description: "Model length unit override (default m for scripts; auto for dfm)."
+    scale:
+      type: number
+      description: "Optional positive scale multiplier (for dfm unit scaling)."
+    strict:
+      type: boolean
+      default: true
+      description: "Enforce watertight manifold invariants on build (auto-rolls back violations when true)."
+    scene:
+      type: boolean
+      description: "Export/render all named scene parts together (defaults to true unless 'part' is set)."
+    part:
+      type: string
+      description: "Target single named part for build export, inspect, or surface probe."
+    lint:
+      type: boolean
+      default: false
+      description: "Run Layer A craftsmanship lint and pairwise assembly contact graph during build."
+    lint_profile:
+      type: string
+      enum:
+        - general
+        - mechanical
+        - 3d_print
+        - architectural
+      description: "Optional craftsmanship lint profile."
+    view:
+      type: string
+      enum:
+        - quad
+        - iso
+        - front
+        - back
+        - right
+        - left
+        - top
+      default: quad
+      description: "Studio PNG preview camera view (default: quad)."
+    size:
+      type: integer
+      minimum: 128
+      maximum: 1024
+      default: 512
+      description: "Square PNG render resolution in pixels (128..1024, default: 512)."
+    params:
+      type: object
+      additionalProperties:
+        type: number
+      description: "Optional numeric scalar overrides for top-level parameters in a .sculta script."
+    enforce_bounds:
+      type: boolean
+      default: true
+      description: "Validate params overrides against inline [min..max] comment bounds when present."
+    include_features:
+      type: boolean
+      default: true
+      description: "Include compiled CAD features (planes, bores/bosses, symmetry, wall thickness) in inspect."
+    probe_point:
+      type: array
+      minItems: 3
+      maxItems: 3
+      items:
+        type: number
+      description: "Optional 3D point [x, y, z] for analytic surface probing in inspect."
+    anchors:
+      type: array
+      items:
+        type: object
+        required:
+          - name
+          - point
+        properties:
+          name:
+            type: string
+          part:
+            type: string
+          point:
+            type: array
+            minItems: 3
+            maxItems: 3
+            items:
+              type: number
+          expected_normal:
+            type: array
+            minItems: 3
+            maxItems: 3
+            items:
+              type: number
+      description: "Optional Named Spot anchors to verify surface drift during inspect."
+    section_z:
+      type: number
+      description: "Optional Z-plane height for 2D cross-section loop/area query in inspect."
+    clearance_parts:
+      type: array
+      minItems: 2
+      maxItems: 2
+      items:
+        type: string
+      description: "Optional pair of part names [a, b] for 3D minimum clearance query in inspect."
+    mode:
+      type: string
+      enum:
+        - print
+        - cnc
+      default: print
+      description: "DFM audit mode for action='dfm': 'print' (3D printing) or 'cnc' (subtractive machining)."
+    printer:
+      type: string
+      description: "3D printer profile ID for dfm(mode='print'), e.g. 'bambu_p1s', 'bambu_x1c', 'prusa_mk4s'."
+    material:
+      type: string
+      description: "Filament/resin ID for dfm(print) (e.g. 'pla', 'petg', 'abs') or CNC material ('alu6061', 'steel304', 'brass360', 'delrin')."
+    auto_orient:
+      type: boolean
+      default: false
+      description: "Automatically search optimal print orientation in dfm(mode='print')."
+    machine:
+      type: string
+      enum:
+        - 3axis
+        - 5axis
+        - lathe
+      description: "CNC machine setup for dfm(mode='cnc', default: 3axis)."
+    min_endmill_radius_mm:
+      type: number
+      description: "Minimum internal endmill radius in mm for dfm(mode='cnc')."
+    kind:
+      type: string
+      enum:
+        - spec
+        - printers
+        - materials
+        - heat_inserts
+        - iso_fit
+        - fastener
+      default: spec
+      description: "Sub-view for action='reference'."
+    topic:
+      type: string
+      enum:
+        - deform
+        - curves
+        - uv
+        - remesh
+        - scene
+        - gbnf
+      description: "Progressive language topic for action='reference', kind='spec'."
+    tech:
+      type: string
+      enum:
+        - fdm
+        - sla
+        - msla
+        - sls
+      description: "Optional print tech filter for reference(kind='printers'|'materials')."
+    name:
+      type: string
+      description: "Optional substring filter for reference lookups."
+    nominal_mm:
+      type: number
+      description: "Nominal diameter in mm (1..500) for reference(kind='iso_fit')."
+    hole:
+      type: string
+      description: "ISO 286 hole tolerance zone (e.g. 'H7') for reference(kind='iso_fit')."
+    shaft:
+      type: string
+      description: "ISO 286 shaft tolerance zone (e.g. 'g6') for reference(kind='iso_fit')."
+    fastener:
+      type: string
+      description: "ISO metric fastener size ('M2'..'M12' or 'all') for reference(kind='fastener')."
+    emit_audit:
+      type: boolean
+      default: false
+      description: "Write optional audit.json alongside exported build artifacts."
