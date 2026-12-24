@@ -1,9 +1,9 @@
 # `sculta-print`: Optional 3D Printing Addon Blueprint
 
-- **Status:** Tier 1 Shipped (`crates/sculta-print`, `research/`, `tests/e2e/`) — Tier 2/3 Help Wanted
+- **Status:** Tier 1 shipped (`crates/sculta-print`, `research/`, `tests/e2e/`). Feedback welcome on tiers 2 and 3.
 - **Target:** Opt-in workspace crate (`crates/sculta-print`, excluded from `default-members`)
 - **Core Impact:** `0 bytes` on core `sculta` / `sculta.wasm`, `0 tokens` on core `sculta-mcp`
-- **Design Review:** Required before multi-PR implementation (see [`CONTRIBUTING.md`](../CONTRIBUTING.md))
+- **Design Review:** Required before phased implementation. Share feedback through [GitHub Issues](https://github.com/wrong-nebula/sculta/issues).
 
 > [!IMPORTANT]
 > **Zero-Bloat Guarantee:** `crates/sculta-print` sits in `workspace.members` but is excluded from `default-members` (the exact same pattern as `sculta-server`). When not installed/enabled, it adds **`0 bytes`** to core `sculta` / `sculta-mcp` / `sculta.wasm` and **`0 tokens`** to `sculta-mcp`'s `<800`-token schema.
@@ -117,7 +117,7 @@ flowchart LR
 
 1. **Standalone Binary (`sculta-print`):** `sculta-print check|orient|export|profiles ...` (accepts `.sculta`, `.glb`, `.stl`, `.obj`, or stdin).
 2. **Git-Style CLI Dispatch (`sculta print ...`):** ~25 LOC in `sculta-cli` / `bin/sculta.mjs` forwards `sculta <subcmd>` to `sculta-<subcmd>` on `$PATH` (`< 1 KB` core impact, `0` new deps).
-3. **Opt-In MCP Server (`sculta-print --mcp`):** Registered separately *only* for 3D printing workflows — 4 composable tools (`print_check`, `print_prep`, `print_export`, `print_profiles`) at **`~380 o200k` tokens** (`0` tokens on core `sculta-mcp`), plus zero-tool-token MCP prompts & resources (starter build-spec schema, print-gate workflow prompt).
+3. **Opt-In MCP Server (`sculta-print --mcp`):** Registered separately *only* for 3D printing workflows — 4 composable tools (`print_check`, `print_prep`, `print_export`, `print_profiles`) at **`~380 o200k` tokens** (`0` tokens on core `sculta-mcp`), plus zero-tool-token MCP prompts & resources (starter build-spec schema, print-gate workflow prompt). Accepts the same opt-in `--root DIR` / `SCULTA_MCP_ROOT` file-access limit as `sculta-mcp`.
 4. **Optional npm WASM (`@sculta/print`):** Client-side parametric `.3mf` + instant DFM heatmaps (~90–130 KB delta over core).
 5. **Optional Cargo Feature (`--features print`):** Embeds `sculta print` into `sculta-cli` or `/v1/print/*` routes into `sculta-server` on demand.
 

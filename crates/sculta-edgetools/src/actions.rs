@@ -588,18 +588,20 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
                 &format!("{stage} {filename}"),
             );
             if ext.eq_ignore_ascii_case("png") {
-                let mesh = match &preview_mesh {
-                    Some(m) => m,
-                    None => {
-                        let merged = if export_whole_scene {
-                            model.scene.merged_scene_mesh()
-                        } else {
-                            model.scene.merged_mesh(req.part.as_deref())
-                        };
-                        preview_mesh.insert(merged.map_err(|e| ActionError::new("RENDER_FAILED", e.to_string()))?)
-                    }
-                };
                 let png = if let Some(c) = req.camera.as_ref().filter(|_| view == "camera") {
+                    let mesh = match &preview_mesh {
+                        Some(m) => m,
+                        None => {
+                            let merged = if export_whole_scene {
+                                model.scene.merged_scene_mesh()
+                            } else {
+                                model.scene.merged_mesh(req.part.as_deref())
+                            };
+                            preview_mesh.insert(
+                                merged.map_err(|e| ActionError::new("RENDER_FAILED", e.to_string()))?,
+                            )
+                        }
+                    };
                     let up = if c.pos[..2] == c.target[..2] {
                         [0., 1., 0.]
                     } else {
@@ -617,10 +619,19 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
                             fov_y_degrees: Some(c.fov),
                         },
                     )
+                    .map_err(|e| ActionError::new("RENDER_FAILED", e))?
+                } else if export_whole_scene {
+                    // Use Scene's cached incremental preview pipeline (v0.5.0) instead of cloning/merging all parts.
+                    model
+                        .scene
+                        .render_preview_scene_view_bytes(req.size, view)
+                        .map_err(|e| ActionError::new("RENDER_FAILED", e.to_string()))?
                 } else {
-                    sculta_core::render::render_view_png_bytes(mesh, req.size, view)
-                }
-                .map_err(|e| ActionError::new("RENDER_FAILED", e))?;
+                    model
+                        .scene
+                        .render_preview_view_bytes(req.part.as_deref(), req.size, view)
+                        .map_err(|e| ActionError::new("RENDER_FAILED", e.to_string()))?
+                };
                 artifacts.push(
                     write_output_artifact(dir, filename, "png", &png)
                         .map_err(|e| ActionError::new("ARTIFACT_WRITE_FAILED", e))?,
@@ -1290,7 +1301,7 @@ fn diagnostic_error(code: &'static str, src: &str, issues: Vec<sculta_lang::pipe
         } else if msg.contains("unknown") || msg.contains("undefined") {
             "Check the name, definition order and reference(kind=spec_full)."
         } else {
-            "Check arguments, punctuation and paired brackets. Use # or // for comments."
+            "Check arguments, punctuation and paired brackets. Use # for comments (// is floor division)."
         };
         while lines.peek().is_some_and(|(i, _)| *i + 1 < issue.line) {
             lines.next();

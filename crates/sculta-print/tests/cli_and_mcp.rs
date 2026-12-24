@@ -49,7 +49,13 @@ fn run_cli(args: &[&str], stdin_data: Option<&[u8]>) -> Output {
     let mut child = cmd.spawn().expect("spawn sculta-print");
     if let Some(bytes) = stdin_data {
         let mut stdin = child.stdin.take().expect("open stdin");
-        stdin.write_all(bytes).expect("write stdin");
+        if let Err(e) = stdin.write_all(bytes) {
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write stdin: {e}"
+            );
+        }
     }
     child.wait_with_output().expect("wait sculta-print")
 }
@@ -115,11 +121,11 @@ fn test_cli_profiles_subcommand() {
     let all = run_cli(&["profiles", "--json"], None);
     assert_eq!(all.status.code(), Some(0));
     let v: Value = serde_json::from_slice(&all.stdout).expect("profiles json");
-    assert_eq!(v["printers"].as_array().unwrap().len(), 18);
+    assert_eq!(v["printers"].as_array().unwrap().len(), 20);
     assert_eq!(v["materials"].as_array().unwrap().len(), 9);
     assert_eq!(v["heat_inserts"].as_array().unwrap().len(), 6);
 
-    for (tech, expected_printers) in [("fdm", 14), ("sla", 3), ("msla", 3), ("sls", 1)] {
+    for (tech, expected_printers) in [("fdm", 16), ("sla", 3), ("msla", 3), ("sls", 1)] {
         let out = run_cli(&["profiles", "--tech", tech, "--json"], None);
         assert_eq!(out.status.code(), Some(0));
         let j: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -471,8 +477,23 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"print_profiles","arguments":{"tech":"sla"}}}"#,
     );
     assert_eq!(prof["result"]["isError"], false);
-    let prof_json: Value = serde_json::from_str(prof["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prof_raw = prof["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!prof_raw.contains('\n'), "print_profiles MCP response must be compact JSON");
+    let prof_json: Value = serde_json::from_str(prof_raw).unwrap();
     assert_eq!(prof_json["printers"].as_array().unwrap().len(), 3);
+    // Summary default omits verbose notes/exclusion_zones; printer lookup returns the full profile.
+    assert!(prof_json["printers"][0].get("exclusion_zones").is_none());
+    let single_prof = send_and_read(
+        &mut stdin,
+        &mut reader,
+        r#"{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"print_profiles","arguments":{"printer":"bambu_x1c"}}}"#,
+    );
+    assert_eq!(single_prof["result"]["isError"], false);
+    let sp_json: Value =
+        serde_json::from_str(single_prof["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(sp_json["printer"]["id"], "bambu_x1c");
+    assert!(sp_json["printer"].get("exclusion_zones").is_some());
 
     // 7. print_check (inline script + failing file with heatmap_out)
     let inline_chk = send_and_read(
@@ -518,10 +539,20 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         .to_string(),
     );
     assert_eq!(fail_chk["result"]["isError"], false);
-    let fail_rep: Value =
-        serde_json::from_str(fail_chk["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fail_text = fail_chk["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!fail_text.contains('\n'), "print_check MCP JSON must be compact");
+    let fail_rep: Value = serde_json::from_str(fail_text).unwrap();
     assert_eq!(fail_rep["printable"], false);
-    assert_png_valid(&std::fs::read(&hm_mcp).unwrap());
+    let hm_bytes = std::fs::read(&hm_mcp).unwrap();
+    assert_png_valid(&hm_bytes);
+    // #797: heatmap PNG is also returned inline as an MCP image content block.
+    assert_eq!(fail_chk["result"]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(fail_chk["result"]["content"][1]["type"], "image");
+    assert_eq!(fail_chk["result"]["content"][1]["mimeType"], "image/png");
+    assert_eq!(
+        fail_chk["result"]["content"][1]["data"].as_str().unwrap(),
+        sculta_core::base64_encode(&hm_bytes)
+    );
 
     // 8. print_prep (auto-orient + out .3mf + heatmap_out)
     let prep_out = dir.join("prep.3mf");
@@ -546,12 +577,30 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         .to_string(),
     );
     assert_eq!(prep["result"]["isError"], false);
-    let prep_json: Value =
-        serde_json::from_str(prep["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prep_text = prep["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!prep_text.contains('\n'), "print_prep MCP JSON must be compact");
+    let prep_json: Value = serde_json::from_str(prep_text).unwrap();
     assert_eq!(prep_json["rotated_from_input"], true);
     assert_eq!(prep_json["report"]["printable"], true);
+    let best_idx = prep_json["best"]["index"].as_u64().unwrap();
+    assert!(
+        prep_json["top_candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["index"].as_u64().unwrap() != best_idx),
+        "best must not be duplicated inside top_candidates"
+    );
     assert_eq!(zip_entry_names(&std::fs::read(&prep_out).unwrap()).len(), 8);
-    assert_png_valid(&std::fs::read(&prep_hm).unwrap());
+    let prep_hm_bytes = std::fs::read(&prep_hm).unwrap();
+    assert_png_valid(&prep_hm_bytes);
+    assert_eq!(prep["result"]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(prep["result"]["content"][1]["type"], "image");
+    assert_eq!(prep["result"]["content"][1]["mimeType"], "image/png");
+    assert_eq!(
+        prep["result"]["content"][1]["data"].as_str().unwrap(),
+        sculta_core::base64_encode(&prep_hm_bytes)
+    );
 
     // 9. print_export (.3mf multi-part + orient: true, and .step)
     let exp_3mf = dir.join("exp.3mf");
@@ -1486,4 +1535,184 @@ fn test_compact_json_detail_modes_and_output_unit() {
     assert_eq!(glb_sum["output_unit"], json!("m"));
     let (tm_sum, _) = export_fixture("units(\"mm\")\np = box(40, 20, 10, z0=0)\n", "3mf", &[]);
     assert_eq!(tm_sum["output_unit"], json!("mm"));
+}
+
+/// A closed, outward-facing tetrahedron for `load()` tests.
+const TET_OBJ: &str = "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+
+/// Send `calls` (tool name, arguments) to `sculta-print --mcp <extra>` and return each result.
+fn run_mcp_calls(extra: &[&str], calls: &[(&str, Value)]) -> Vec<(bool, String)> {
+    let mut child = Command::new(bin_path())
+        .arg("--mcp")
+        .args(extra)
+        .env_remove("SCULTA_MCP_ROOT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sculta-print --mcp");
+    {
+        let mut stdin = child.stdin.take().expect("child stdin");
+        for (i, (name, args)) in calls.iter().enumerate() {
+            let req = json!({
+                "jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            writeln!(stdin, "{req}").expect("write MCP request");
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .expect("wait for sculta-print --mcp");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).expect("MCP response is JSON");
+            let r = &v["result"];
+            (
+                r["isError"].as_bool().expect("isError flag"),
+                r["content"][0]["text"]
+                    .as_str()
+                    .expect("text content")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_mcp_root_limits_reads_writes_and_load() {
+    let tmp = TempDirGuard::new("print_mcp_root");
+    let root = tmp.join("root");
+    let outside = tmp.join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(root.join("tet.obj"), TET_OBJ).unwrap();
+    std::fs::write(outside.join("tet.obj"), TET_OBJ).unwrap();
+    let p = |d: &PathBuf, f: &str| d.join(f).to_str().unwrap().to_string();
+    let script = "p = box(20, 20, 10, z0=0)";
+    let load_outside = format!("p = load(\"{}\")", p(&outside, "tet.obj"));
+    let load_inside = format!("p = load(\"{}\")", p(&root, "tet.obj"));
+
+    let calls = vec![
+        // 1. Output outside the root.
+        (
+            "print_export",
+            json!({ "input": script, "out": p(&outside, "a.stl") }),
+        ),
+        // 2. One output inside, one outside: refused whole, nothing written.
+        (
+            "print_prep",
+            json!({ "input": script, "out": p(&root, "b.stl"), "heatmap_out": p(&outside, "b.png") }),
+        ),
+        (
+            "print_check",
+            json!({ "input": script, "heatmap_out": p(&outside, "c.png") }),
+        ),
+        // 3. Input file outside the root.
+        (
+            "print_export",
+            json!({ "input": p(&outside, "tet.obj"), "out": p(&root, "d.stl") }),
+        ),
+        // 4. load() of a file outside the root.
+        (
+            "print_export",
+            json!({ "input": load_outside, "out": p(&root, "e.stl") }),
+        ),
+        // 5. '..' that climbs out of the root.
+        (
+            "print_export",
+            json!({ "input": script, "out": p(&root, "../outside/f.stl") }),
+        ),
+        // 6. Everything inside the root still works, load() included.
+        (
+            "print_export",
+            json!({ "input": load_inside, "out": p(&root, "g.stl") }),
+        ),
+        (
+            "print_prep",
+            json!({ "input": p(&root, "tet.obj"), "out": p(&root, "h.3mf"), "heatmap_out": p(&root, "h.png") }),
+        ),
+    ];
+    let res = run_mcp_calls(&["--root", root.to_str().unwrap()], &calls);
+    assert_eq!(res.len(), calls.len());
+    for (i, (is_err, text)) in res[..6].iter().enumerate() {
+        assert!(is_err, "call {} should be refused: {text}", i + 1);
+        assert!(
+            text.contains("outside the allowed --root"),
+            "call {}: {text}",
+            i + 1
+        );
+    }
+    assert!(res[3].1.contains("input path"), "{}", res[3].1);
+    for (i, (is_err, text)) in res[6..].iter().enumerate() {
+        assert!(!is_err, "call {} should succeed: {text}", i + 7);
+    }
+    let mut outside_files: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    outside_files.sort();
+    assert_eq!(
+        outside_files,
+        vec!["tet.obj"],
+        "nothing may be written outside the root"
+    );
+    assert!(
+        !root.join("b.stl").exists(),
+        "a refused call must write nothing"
+    );
+    for f in ["g.stl", "h.3mf", "h.png"] {
+        assert!(
+            root.join(f).is_file(),
+            "{f} should be written inside the root"
+        );
+    }
+
+    // Symlinks inside the root that point out of it, dangling ones included.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        std::os::unix::fs::symlink(outside.join("missing.stl"), root.join("dangling.stl")).unwrap();
+        let calls = vec![
+            (
+                "print_export",
+                json!({ "input": script, "out": p(&root, "escape/i.stl") }),
+            ),
+            (
+                "print_export",
+                json!({ "input": script, "out": p(&root, "dangling.stl") }),
+            ),
+        ];
+        let res = run_mcp_calls(&["--root", root.to_str().unwrap()], &calls);
+        for (is_err, text) in &res {
+            assert!(
+                *is_err && text.contains("outside the allowed --root"),
+                "{text}"
+            );
+        }
+        assert!(!outside.join("i.stl").exists() && !outside.join("missing.stl").exists());
+    }
+
+    // Without a root the server keeps its unrestricted behaviour.
+    let res = run_mcp_calls(
+        &[],
+        &[(
+            "print_export",
+            json!({ "input": script, "out": p(&outside, "j.stl") }),
+        )],
+    );
+    assert!(!res[0].0, "{}", res[0].1);
+    assert!(outside.join("j.stl").is_file());
+
+    // A mistyped flag must fail instead of starting an unrestricted server.
+    let typo = run_cli(&["--mcp", "--roots", root.to_str().unwrap()], None);
+    assert_eq!(typo.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("--root"));
 }

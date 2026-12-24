@@ -86,11 +86,7 @@ impl Trs {
         let u0 = r0.normalized();
         let u1 = (r1 - u0 * u0.dot(r1)).normalized();
         let u2 = u0.cross(u1).normalized();
-        let r = [
-            [u0.x, u1.x, u2.x],
-            [u0.y, u1.y, u2.y],
-            [u0.z, u1.z, u2.z],
-        ];
+        let r = [[u0.x, u1.x, u2.x], [u0.y, u1.y, u2.y], [u0.z, u1.z, u2.z]];
         let q = mat3_to_quat(&r);
         Some(Self {
             translation: [t.x, t.y, t.z],
@@ -117,7 +113,11 @@ impl Trs {
 
     #[inline]
     pub fn apply_point(&self, p: Vec3) -> Vec3 {
-        let sp = Vec3::new(p.x * self.scale[0], p.y * self.scale[1], p.z * self.scale[2]);
+        let sp = Vec3::new(
+            p.x * self.scale[0],
+            p.y * self.scale[1],
+            p.z * self.scale[2],
+        );
         let r = self.rotation_mat3();
         let rp = sp.mul_mat3(&r);
         Vec3::new(
@@ -155,10 +155,35 @@ impl Trs {
         let l_a = self.linear_mat3();
         let l_b = inner.linear_mat3();
         let l = mat3_mul(&l_a, &l_b);
-        let tb = Vec3::new(inner.translation[0], inner.translation[1], inner.translation[2]);
+        let tb = Vec3::new(
+            inner.translation[0],
+            inner.translation[1],
+            inner.translation[2],
+        );
         let t = tb.mul_mat3(&l_a)
-            + Vec3::new(self.translation[0], self.translation[1], self.translation[2]);
+            + Vec3::new(
+                self.translation[0],
+                self.translation[1],
+                self.translation[2],
+            );
         Self::from_mat3_translation(l, t)
+    }
+
+    /// Express a world placement in a rigid parent's coordinates. Only the
+    /// rotation and translation change, even for nonuniformly scaled instances.
+    pub(crate) fn relative_to_rigid(mut self, parent: &Self) -> Self {
+        for (t, p) in self.translation.iter_mut().zip(parent.translation) {
+            *t -= p;
+        }
+        if parent.has_rotation() {
+            let [x, y, z, w] = parent.rotation;
+            let inverse = quat_to_mat3([-x, -y, -z, w]);
+            let [x, y, z] = self.translation;
+            let t = Vec3::new(x, y, z).mul_mat3(&inverse);
+            self.translation = [t.x, t.y, t.z];
+            self.rotation = mat3_to_quat(&mat3_mul(&inverse, &self.rotation_mat3()));
+        }
+        self
     }
 
     /// Convert Z-up model-unit TRS to glTF coordinate space (`yup` and `unit_scale = meters_per_unit`).
@@ -226,8 +251,7 @@ impl Trs {
 
     #[inline]
     pub fn is_nonuniform_scale(&self) -> bool {
-        (self.scale[0] - self.scale[1]).abs() > 1e-5
-            || (self.scale[0] - self.scale[2]).abs() > 1e-5
+        (self.scale[0] - self.scale[1]).abs() > 1e-5 || (self.scale[0] - self.scale[2]).abs() > 1e-5
     }
 
     #[inline]
@@ -243,7 +267,11 @@ impl Trs {
         }
         let mut out = mesh.clone();
         let l = self.linear_mat3();
-        let t = Vec3::new(self.translation[0], self.translation[1], self.translation[2]);
+        let t = Vec3::new(
+            self.translation[0],
+            self.translation[1],
+            self.translation[2],
+        );
         for v in &mut out.verts {
             *v = v.mul_mat3(&l) + t;
         }
@@ -416,24 +444,53 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
     }
 
     let mut topo_uv_hash = FNV_OFFSET;
+    match mesh.tangent_mode() {
+        None => topo_uv_hash = fnv_mix(topo_uv_hash, 0),
+        Some(crate::mesh::TangentMode::Mikk) => topo_uv_hash = fnv_mix(topo_uv_hash, 1),
+        Some(crate::mesh::TangentMode::Radial { origin, axis }) => {
+            topo_uv_hash = fnv_mix(topo_uv_hash, 2);
+            for v in [origin.x, origin.y, origin.z, axis.x, axis.y, axis.z] {
+                topo_uv_hash = fnv_mix(topo_uv_hash, v.to_bits());
+            }
+        }
+    }
     for f in &mesh.faces {
-        topo_uv_hash = fnv_mix(topo_uv_hash, f.verts.len() as u64);
-        topo_uv_hash = fnv_mix(topo_uv_hash, f.mat_id as u64);
-        for &vi in &f.verts {
-            topo_uv_hash = fnv_mix(topo_uv_hash, vi as u64);
+        let fv = f.verts.as_slice();
+        topo_uv_hash = fnv_mix(topo_uv_hash, ((fv.len() as u64) << 16) | (f.mat_id as u64));
+        match *fv {
+            [a, b, c] => {
+                topo_uv_hash = fnv_mix(topo_uv_hash, a as u64);
+                topo_uv_hash = fnv_mix(topo_uv_hash, b as u64);
+                topo_uv_hash = fnv_mix(topo_uv_hash, c as u64);
+            }
+            [a, b, c, d] => {
+                topo_uv_hash = fnv_mix(topo_uv_hash, a as u64);
+                topo_uv_hash = fnv_mix(topo_uv_hash, b as u64);
+                topo_uv_hash = fnv_mix(topo_uv_hash, c as u64);
+                topo_uv_hash = fnv_mix(topo_uv_hash, d as u64);
+            }
+            _ => {
+                for &vi in fv {
+                    topo_uv_hash = fnv_mix(topo_uv_hash, vi as u64);
+                }
+            }
         }
-        topo_uv_hash = fnv_mix(topo_uv_hash, f.uvs.len() as u64);
-        for uv in &f.uvs {
-            let uq = (uv[0] * 1e4).round() as i64 as u64;
-            let vq = (uv[1] * 1e4).round() as i64 as u64;
-            topo_uv_hash = fnv_mix(topo_uv_hash, uq);
-            topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+        if !f.uvs.is_empty() {
+            topo_uv_hash = fnv_mix(topo_uv_hash, (f.uvs.len() as u64) | (1u64 << 62));
+            for uv in &f.uvs {
+                let uq = (uv[0] * 1e4).round() as i64 as u64;
+                let vq = (uv[1] * 1e4).round() as i64 as u64;
+                topo_uv_hash = fnv_mix(topo_uv_hash, uq);
+                topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+            }
         }
-        topo_uv_hash = fnv_mix(topo_uv_hash, f.colors.len() as u64);
-        for c in &f.colors {
-            for &ch in c {
-                let cq = (ch * 1e4).round() as i64 as u64;
-                topo_uv_hash = fnv_mix(topo_uv_hash, cq);
+        if !f.colors.is_empty() {
+            topo_uv_hash = fnv_mix(topo_uv_hash, (f.colors.len() as u64) | (1u64 << 63));
+            for c in &f.colors {
+                for &ch in c {
+                    let cq = (ch * 1e4).round() as i64 as u64;
+                    topo_uv_hash = fnv_mix(topo_uv_hash, cq);
+                }
             }
         }
     }
@@ -441,7 +498,10 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
     MeshSignature {
         n_verts: mesh.verts.len(),
         n_faces: mesh.faces.len(),
-        smooth_bits: mesh.smooth_angle_deg.map(|d| d.to_bits()).unwrap_or(u64::MAX),
+        smooth_bits: mesh
+            .smooth_angle_deg
+            .map(|d| d.to_bits())
+            .unwrap_or(u64::MAX),
         weighted_normals: mesh.weighted_normals,
         mat_hash,
         topo_uv_hash,
@@ -507,11 +567,7 @@ fn select_canonical_frame(mesh: &PolyMesh) -> Option<([usize; 4], [[f64; 3]; 3],
     }
     let e3 = mesh.verts[i3] - p0;
 
-    let a = [
-        [e1.x, e2.x, e3.x],
-        [e1.y, e2.y, e3.y],
-        [e1.z, e2.z, e3.z],
-    ];
+    let a = [[e1.x, e2.x, e3.x], [e1.y, e2.y, e3.y], [e1.z, e2.z, e3.z]];
     let a_inv = mat3_inv(&a)?;
     Some(([i0, i1, i2, i3], a_inv, diag))
 }
@@ -525,31 +581,42 @@ enum MatchKind {
 
 /// Recover an exact `Trs` mapping `proto` vertices onto `cand` vertices (`cand ≈ trs(proto)`).
 /// Runs in O(V) with strict full-mesh verification (`max_err <= 1e-4 * diag`).
+type CanonicalFrame = ([usize; 4], [[f64; 3]; 3], f64);
+
 fn solve_trs_between(
     proto: &PolyMesh,
-    proto_frame: Option<([usize; 4], [[f64; 3]; 3], f64)>,
+    proto_diag: f64,
+    proto_frame: &mut Option<Option<CanonicalFrame>>,
     cand: &PolyMesh,
 ) -> Option<(Trs, MatchKind)> {
     let nv = proto.verts.len();
     if nv == 0 || nv != cand.verts.len() || proto.faces.len() != cand.faces.len() {
         return None;
     }
-    // Verify identical face-vertex topology (guards against any 64-bit hash collision)
+    // Verify identical face-vertex topology (guards against any 64-bit hash collision),
+    // avoiding `memcmp` library calls on common 3- and 4-vertex faces.
     for (fa, fb) in proto.faces.iter().zip(&cand.faces) {
-        if fa.verts != fb.verts || fa.mat_id != fb.mat_id {
+        if fa.mat_id != fb.mat_id {
+            return None;
+        }
+        let va = fa.verts.as_slice();
+        let vb = fb.verts.as_slice();
+        let same = match (va, vb) {
+            (&[a0, a1, a2], &[b0, b1, b2]) => a0 == b0 && a1 == b1 && a2 == b2,
+            (&[a0, a1, a2, a3], &[b0, b1, b2, b3]) => a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3,
+            _ => va == vb,
+        };
+        if !same {
             return None;
         }
     }
 
-    let diag = proto_frame
-        .map(|(_, _, d)| d)
-        .unwrap_or_else(|| proto.aabb().size().len())
-        .max(1e-6);
+    let diag = proto_diag.max(1e-6);
     let cand_diag = cand.aabb().size().len().max(1e-6);
     let tol = 1e-4 * diag.max(cand_diag);
     let tol_sq = tol * tol;
 
-    // Fast path 1 & 2: pure translation (including identity)
+    // Fast path 1 & 2: pure translation (including identity) — avoids canonical frame solve.
     let dt = cand.verts[0] - proto.verts[0];
     let mut pure_trans = true;
     for i in 1..nv {
@@ -568,18 +635,15 @@ fn solve_trs_between(
         return Some((Trs::from_translation(dt), kind));
     }
 
-    // General path 3: 4-point canonical frame -> L = B * A^-1, t = q0 - L * p0
-    let ([i0, i1, i2, i3], a_inv, _) = proto_frame?;
+    // General path 3: lazily compute 4-point canonical frame only when non-translation TRS is needed.
+    let frame = *proto_frame.get_or_insert_with(|| select_canonical_frame(proto));
+    let ([i0, i1, i2, i3], a_inv, _) = frame?;
     let p0 = proto.verts[i0];
     let q0 = cand.verts[i0];
     let f1 = cand.verts[i1] - q0;
     let f2 = cand.verts[i2] - q0;
     let f3 = cand.verts[i3] - q0;
-    let b = [
-        [f1.x, f2.x, f3.x],
-        [f1.y, f2.y, f3.y],
-        [f1.z, f2.z, f3.z],
-    ];
+    let b = [[f1.x, f2.x, f3.x], [f1.y, f2.y, f3.y], [f1.z, f2.z, f3.z]];
     let l = mat3_mul(&b, &a_inv);
     let t = q0 - p0.mul_mat3(&l);
     let trs = Trs::from_mat3_translation(l, t)?;
@@ -646,8 +710,8 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
     struct ProtoEntry<'a> {
         proto_idx: usize,
         mesh: &'a Arc<PolyMesh>,
-        frame: Option<([usize; 4], [[f64; 3]; 3], f64)>,
-        frame_computed: bool,
+        diag: f64,
+        frame: Option<Option<CanonicalFrame>>,
     }
 
     let mut prototypes: Vec<&'a Arc<PolyMesh>> = Vec::new();
@@ -688,11 +752,14 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
         let mut matched: Option<(usize, Trs)> = None;
 
         for entry in bucket.iter_mut() {
-            if !entry.frame_computed {
-                entry.frame = select_canonical_frame(entry.mesh);
-                entry.frame_computed = true;
+            // The structural hash omits texture data. Only share a prototype
+            // when its material bindings (including samplers) also match.
+            if entry.mesh.materials != node.mesh.materials {
+                continue;
             }
-            if let Some((recovered, kind)) = solve_trs_between(entry.mesh, entry.frame, node.mesh) {
+            if let Some((recovered, kind)) =
+                solve_trs_between(entry.mesh, entry.diag, &mut entry.frame, node.mesh)
+            {
                 if let Some(combined) = node.trs.compose(&recovered) {
                     match kind {
                         MatchKind::Identical => stats.translation_hits += 1,
@@ -720,8 +787,8 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
             bucket.push(ProtoEntry {
                 proto_idx,
                 mesh: node.mesh,
+                diag: node.mesh.aabb().size().len(),
                 frame: None,
-                frame_computed: false,
             });
             instances.push(DedupInstance {
                 name: node.name,
@@ -771,6 +838,9 @@ pub struct GlbSceneOptions {
     pub gpu_instancing: bool,
     /// Force per-instance named glTF nodes (prevents collapsing into GPU batches).
     pub preserve_node_names: bool,
+    /// Keep separate polygon corners instead of welding vertices across distinct faces
+    /// (default `false`; triangles from the same polygon still share corners).
+    pub by_corner: bool,
 }
 
 impl Default for GlbSceneOptions {
@@ -780,6 +850,7 @@ impl Default for GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: false,
             preserve_node_names: false,
+            by_corner: false,
         }
     }
 }
@@ -792,6 +863,7 @@ impl GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: true,
             preserve_node_names: false,
+            by_corner: false,
         }
     }
 }
@@ -837,7 +909,11 @@ const fn pack_i4_pair(a: i8, b: i8) -> u8 {
 
 #[inline]
 fn unpack_i4(byte: u8, high: bool) -> i32 {
-    let nibble = if high { (byte >> 4) & 0x0F } else { byte & 0x0F };
+    let nibble = if high {
+        (byte >> 4) & 0x0F
+    } else {
+        byte & 0x0F
+    };
     if nibble >= 8 {
         (nibble as i32) - 16
     } else {
@@ -857,34 +933,86 @@ fn unpack_i4(byte: u8, high: bool) -> i32 {
 //  h7: low-poly high-count batching bonus
 const PACK_W1: [u8; 48] = [
     // h0: +7*f0 - 4*f1
-    pack_i4_pair(7, -4), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0),
+    pack_i4_pair(7, -4),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
     // h1: -6*f0 + 6*f1 + 1*f8
-    pack_i4_pair(-6, 6), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(1, 0), pack_i4_pair(0, 0),
+    pack_i4_pair(-6, 6),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(1, 0),
+    pack_i4_pair(0, 0),
     // h2: +5*f2 + 6*f9 - 7*f10
-    pack_i4_pair(0, 0), pack_i4_pair(5, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 6), pack_i4_pair(-7, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(5, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 6),
+    pack_i4_pair(-7, 0),
     // h3: +4*f3 + 2*f4 + 4*f9 - 7*f10
-    pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(2, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(-7, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 4),
+    pack_i4_pair(2, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 4),
+    pack_i4_pair(-7, 0),
     // h4: +4*f3 + 5*f6 + 4*f9 - 7*f10
-    pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(0, 0), pack_i4_pair(5, 0), pack_i4_pair(0, 4), pack_i4_pair(-7, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 4),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(5, 0),
+    pack_i4_pair(0, 4),
+    pack_i4_pair(-7, 0),
     // h5: +3*f3 + 4*f7 + 3*f9 - 7*f10
-    pack_i4_pair(0, 0), pack_i4_pair(0, 3), pack_i4_pair(0, 0), pack_i4_pair(0, 4), pack_i4_pair(0, 3), pack_i4_pair(-7, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 3),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 4),
+    pack_i4_pair(0, 3),
+    pack_i4_pair(-7, 0),
     // h6: +7*f10 - 2*f0
-    pack_i4_pair(-2, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(0, 0), pack_i4_pair(7, 0),
+    pack_i4_pair(-2, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(7, 0),
     // h7: +2*f2 + 2*f4 - 1*f5 + 3*f9 - 6*f10
-    pack_i4_pair(0, 0), pack_i4_pair(2, 0), pack_i4_pair(2, -1), pack_i4_pair(0, 0), pack_i4_pair(0, 3), pack_i4_pair(-6, 0),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(2, 0),
+    pack_i4_pair(2, -1),
+    pack_i4_pair(0, 0),
+    pack_i4_pair(0, 3),
+    pack_i4_pair(-6, 0),
 ];
 const PACK_B1: [i32; 8] = [-16, -8, -96, -96, -128, -96, -16, -64];
 
 // Layer 2: 4 arms x 8 hidden units = 32 signed int4 weights = 16 packed bytes
 const PACK_W2: [u8; 16] = [
     // Arm 0: Standalone
-    pack_i4_pair(7, -5), pack_i4_pair(-3, -3), pack_i4_pair(-3, -3), pack_i4_pair(0, -2),
+    pack_i4_pair(7, -5),
+    pack_i4_pair(-3, -3),
+    pack_i4_pair(-3, -3),
+    pack_i4_pair(0, -2),
     // Arm 1: DataInstance
-    pack_i4_pair(-6, 6), pack_i4_pair(-2, -1), pack_i4_pair(-1, -1), pack_i4_pair(6, -1),
+    pack_i4_pair(-6, 6),
+    pack_i4_pair(-2, -1),
+    pack_i4_pair(-1, -1),
+    pack_i4_pair(6, -1),
     // Arm 2: GpuInstance
-    pack_i4_pair(-7, 1), pack_i4_pair(7, 4), pack_i4_pair(-4, -3), pack_i4_pair(-7, 3),
+    pack_i4_pair(-7, 1),
+    pack_i4_pair(7, 4),
+    pack_i4_pair(-4, -3),
+    pack_i4_pair(-7, 3),
     // Arm 3: GpuInstanceSpatialCells
-    pack_i4_pair(-7, 1), pack_i4_pair(3, 3), pack_i4_pair(7, 5), pack_i4_pair(-7, 1),
+    pack_i4_pair(-7, 1),
+    pack_i4_pair(3, 3),
+    pack_i4_pair(7, 5),
+    pack_i4_pair(-7, 1),
 ];
 const PACK_B2: [i32; 4] = [0, 8, -4, -12];
 
@@ -1023,12 +1151,30 @@ mod tests {
         let c2 = Arc::new(c2);
 
         let nodes = [
-            SceneExportNode { name: "bar_0", group: Some("drum"), mesh: &proto, trs: Trs::IDENTITY },
-            SceneExportNode { name: "bar_1", group: Some("drum"), mesh: &c1, trs: Trs::IDENTITY },
-            SceneExportNode { name: "bar_2", group: Some("drum"), mesh: &c2, trs: Trs::IDENTITY },
+            SceneExportNode {
+                name: "bar_0",
+                group: Some("drum"),
+                mesh: &proto,
+                trs: Trs::IDENTITY,
+            },
+            SceneExportNode {
+                name: "bar_1",
+                group: Some("drum"),
+                mesh: &c1,
+                trs: Trs::IDENTITY,
+            },
+            SceneExportNode {
+                name: "bar_2",
+                group: Some("drum"),
+                mesh: &c2,
+                trs: Trs::IDENTITY,
+            },
         ];
         let dedup = deduplicate_scene_nodes(&nodes);
-        assert_eq!(dedup.stats.unique_meshes, 1, "all 3 bars must collapse to 1 prototype");
+        assert_eq!(
+            dedup.stats.unique_meshes, 1,
+            "all 3 bars must collapse to 1 prototype"
+        );
         assert_eq!(dedup.stats.translation_hits, 1);
         assert_eq!(dedup.stats.rigid_scale_hits, 1);
 
@@ -1042,7 +1188,10 @@ mod tests {
                 let vp_yup = Vec3::new(vp.x, vp.z, -vp.y);
                 let vo_yup = Vec3::new(vo.x, vo.z, -vo.y);
                 let rec_yup = trs_yup.apply_point(vp_yup);
-                assert!((rec_yup - vo_yup).len() < 1e-6, "Y-up mismatch: {rec_yup:?} vs {vo_yup:?}");
+                assert!(
+                    (rec_yup - vo_yup).len() < 1e-6,
+                    "Y-up mismatch: {rec_yup:?} vs {vo_yup:?}"
+                );
             }
         }
     }
@@ -1056,11 +1205,24 @@ mod tests {
         }
         let mirrored = Arc::new(mirrored);
         let nodes = [
-            SceneExportNode { name: "a", group: None, mesh: &proto, trs: Trs::IDENTITY },
-            SceneExportNode { name: "b", group: None, mesh: &mirrored, trs: Trs::IDENTITY },
+            SceneExportNode {
+                name: "a",
+                group: None,
+                mesh: &proto,
+                trs: Trs::IDENTITY,
+            },
+            SceneExportNode {
+                name: "b",
+                group: None,
+                mesh: &mirrored,
+                trs: Trs::IDENTITY,
+            },
         ];
         let dedup = deduplicate_scene_nodes(&nodes);
-        assert_eq!(dedup.stats.unique_meshes, 2, "negative-det reflection must not falsely alias");
+        assert_eq!(
+            dedup.stats.unique_meshes, 2,
+            "negative-det reflection must not falsely alias"
+        );
     }
 
     #[test]
@@ -1078,27 +1240,42 @@ mod tests {
             allow_gpu_instancing: false,
             preserve_node_names: false,
         };
-        assert_eq!(choose_scene_pack_strategy(&base), ScenePackStrategy::Standalone);
+        assert_eq!(
+            choose_scene_pack_strategy(&base),
+            ScenePackStrategy::Standalone
+        );
 
         // Editable CAD/arch repeat (core glTF 2.0 default)
         let mut arch = base;
         arch.instance_count = 64;
-        assert_eq!(choose_scene_pack_strategy(&arch), ScenePackStrategy::DataInstance);
+        assert_eq!(
+            choose_scene_pack_strategy(&arch),
+            ScenePackStrategy::DataInstance
+        );
 
         // Compact dense grille with GPU instancing enabled -> GpuInstance
         let mut grille = arch;
         grille.allow_gpu_instancing = true;
         grille.spatial_spread_ratio = 3.0;
-        assert_eq!(choose_scene_pack_strategy(&grille), ScenePackStrategy::GpuInstance);
+        assert_eq!(
+            choose_scene_pack_strategy(&grille),
+            ScenePackStrategy::GpuInstance
+        );
 
         // Wide spatially-spread forest/city cloud -> GpuInstanceSpatialCells
         let mut wide = grille;
         wide.spatial_spread_ratio = 28.0;
-        assert_eq!(choose_scene_pack_strategy(&wide), ScenePackStrategy::GpuInstanceSpatialCells);
+        assert_eq!(
+            choose_scene_pack_strategy(&wide),
+            ScenePackStrategy::GpuInstanceSpatialCells
+        );
 
         // preserve_node_names forces DataInstance even when gpu_instancing is on
         let mut named = wide;
         named.preserve_node_names = true;
-        assert_eq!(choose_scene_pack_strategy(&named), ScenePackStrategy::DataInstance);
+        assert_eq!(
+            choose_scene_pack_strategy(&named),
+            ScenePackStrategy::DataInstance
+        );
     }
 }

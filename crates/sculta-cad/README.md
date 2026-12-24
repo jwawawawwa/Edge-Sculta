@@ -29,6 +29,9 @@ sculta-cad inspect-step assembly.step --json
 
 # Import a STEP file into Sculta (preserving analytic surfaces & colors) and render/convert
 sculta-cad import-step assembly.step --out preview.png --view quad
+# Exits 3 and writes nothing when faces could not be tessellated or a solid is not watertight.
+# --no-strict exports anyway and prints the skipped surface kinds as a warning
+sculta-cad import-step assembly.step --out preview.png --no-strict
 
 # Run subtractive CNC machinability DFM checks
 sculta-cad cnc-check bracket.sculta --machine 3axis --material alu6061
@@ -61,3 +64,7 @@ Add alongside `sculta-mcp` when doing mechanical CAD / STEP import / CNC DFM wor
 ```
 
 Exposes 6 focused tools: `cad_inspect_step`, `cad_import_step`, `cad_cnc_check`, `cad_iso_fit`, `cad_params`, and `cad_probe`.
+
+`cad_import_step` reports `watertight`, `skipped_faces` and `open_parts` in its result. It still writes a requested output even if the import is incomplete. To check a solid first, omit `out` and verify `watertight` before requesting an export.
+
+When an agent can be steered by untrusted content, add `"--root", "/path/to/workdir"` to `args` (repeatable, or set `SCULTA_MCP_ROOT=DIR[:DIR]`). Every file a tool reads or writes, including `load()` inside scripts, must then resolve (through symlinks and `..`) inside a root; a call that names any other path is refused before anything is written. Without a root the server can read and write anywhere the user can. A blank root, a `--root` with no folder, or a root that is not an existing folder stops the server with exit 2.

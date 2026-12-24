@@ -18,10 +18,18 @@ pub fn enforce_stdout_budget(
     // response once, without cloning the full parts array for a size probe.
     let raw = serde_json::to_vec(&payload).unwrap_or_default();
     if raw.len() <= STDOUT_BUDGET_BYTES {
-        let probe = with_budget_field(&payload, false, raw.len(), None);
-        let len = serde_json::to_vec(&probe).map_or(usize::MAX, |b| b.len());
+        set_budget_field(&mut payload, false, raw.len(), None);
+        let len = serde_json::to_vec(&payload).map_or(usize::MAX, |b| b.len());
         if len <= STDOUT_BUDGET_BYTES {
-            return with_budget_field(&payload, false, len, None);
+            set_budget_bytes(&mut payload, len);
+            // If digit count of `bytes` increased by 1, re-measure once.
+            let final_len = serde_json::to_vec(&payload).map_or(usize::MAX, |b| b.len());
+            if final_len <= STDOUT_BUDGET_BYTES {
+                if final_len != len {
+                    set_budget_bytes(&mut payload, final_len);
+                }
+                return payload;
+            }
         }
     }
     let overflow_file = out_dir.and_then(|dir| {
@@ -35,12 +43,19 @@ pub fn enforce_stdout_budget(
     // Progressive deterministic trimming of large arrays & nested arrays.
     for cap in [32usize, 16, 8, 4, 2, 1, 0] {
         trim_large_fields(&mut payload, cap);
-        let candidate = with_budget_field(&payload, true, 0, overflow_file.as_deref());
-        let len = serde_json::to_string(&candidate)
+        set_budget_field(&mut payload, true, 0, overflow_file.as_deref());
+        let len = serde_json::to_vec(&payload)
             .map(|s| s.len())
             .unwrap_or(usize::MAX);
         if len <= STDOUT_BUDGET_BYTES {
-            return with_budget_field(&payload, true, len, overflow_file.as_deref());
+            set_budget_bytes(&mut payload, len);
+            let final_len = serde_json::to_vec(&payload).map_or(len, |b| b.len());
+            if final_len <= STDOUT_BUDGET_BYTES {
+                if final_len != len {
+                    set_budget_bytes(&mut payload, final_len);
+                }
+                return payload;
+            }
         }
     }
 
@@ -63,12 +78,19 @@ pub fn enforce_stdout_budget(
                 }
             }
         }
-        let candidate = with_budget_field(&payload, true, 0, overflow_file.as_deref());
-        let len = serde_json::to_string(&candidate)
+        set_budget_field(&mut payload, true, 0, overflow_file.as_deref());
+        let len = serde_json::to_vec(&payload)
             .map(|s| s.len())
             .unwrap_or(usize::MAX);
         if len <= STDOUT_BUDGET_BYTES {
-            return with_budget_field(&payload, true, len, overflow_file.as_deref());
+            set_budget_bytes(&mut payload, len);
+            let final_len = serde_json::to_vec(&payload).map_or(len, |b| b.len());
+            if final_len <= STDOUT_BUDGET_BYTES {
+                if final_len != len {
+                    set_budget_bytes(&mut payload, final_len);
+                }
+                return payload;
+            }
         }
     }
 
@@ -95,17 +117,17 @@ pub fn enforce_stdout_budget(
         }
     }
     let len = serde_json::to_vec(&minimal).map_or(0, |s| s.len());
-    with_budget_field(&minimal, true, len, overflow_file.as_deref())
+    set_budget_field(&mut minimal, true, len, overflow_file.as_deref());
+    minimal
 }
 
-fn with_budget_field(
-    payload: &Value,
+fn set_budget_field(
+    payload: &mut Value,
     truncated: bool,
     bytes: usize,
     overflow_file: Option<&str>,
-) -> Value {
-    let mut out = payload.clone();
-    if let Some(obj) = out.as_object_mut() {
+) {
+    if let Some(obj) = payload.as_object_mut() {
         let mut budget = serde_json::Map::new();
         budget.insert("truncated".into(), json!(truncated));
         budget.insert("bytes".into(), json!(bytes));
@@ -115,7 +137,12 @@ fn with_budget_field(
         }
         obj.insert("budget".into(), Value::Object(budget));
     }
-    out
+}
+
+fn set_budget_bytes(payload: &mut Value, bytes: usize) {
+    if let Some(b) = payload.get_mut("budget").and_then(Value::as_object_mut) {
+        b.insert("bytes".into(), json!(bytes));
+    }
 }
 
 fn trim_large_fields(val: &mut Value, max_items: usize) {

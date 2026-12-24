@@ -1,6 +1,7 @@
 //! Diagnostic evaluation for a disposable scene. Keep the same parser, scalar
 //! environment, macros and work counters across top-level statements.
 use super::{parser, tokenize, Scene, Tok};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct PipeIssue {
@@ -35,7 +36,7 @@ fn statements(src: &str, limit: usize) -> Vec<(usize, &str)> {
                 }
             } else if c == '"' || c == '\'' {
                 quote = Some(c);
-            } else if c == '#' || raw[idx..].starts_with("//") {
+            } else if c == '#' {
                 end = idx;
                 break;
             }
@@ -141,7 +142,7 @@ pub fn eval_pipe_report(scene: &mut Scene, src: &str, profile: bool) -> PipeRepo
                 report.warnings.push(format!("line {line}: rot after at rotates around the world origin. Use rot before move for local placement."));
             }
         }
-        p.toks = toks;
+        p.toks = Arc::from(toks);
         p.pos = 0;
         #[cfg(not(target_arch = "wasm32"))]
         let started = profile.then(std::time::Instant::now);
@@ -152,7 +153,10 @@ pub fn eval_pipe_report(scene: &mut Scene, src: &str, profile: bool) -> PipeRepo
                 .and_then(|s| s.0.parse::<usize>().ok())
                 .unwrap_or(line);
             let text = chunk.lines().nth(n.saturating_sub(line)).unwrap_or("");
-            let token = msg.split('\'').nth(1);
+            let token = msg
+                .split_once(", got '")
+                .and_then(|(_, rest)| rest.split('\'').next())
+                .or_else(|| msg.split('\'').nth(1));
             let col = token.and_then(|s| text.find(s)).map_or_else(
                 || text.chars().take_while(|c| c.is_whitespace()).count() + 1,
                 |i| text[..i].chars().count() + 1,
@@ -170,6 +174,10 @@ pub fn eval_pipe_report(scene: &mut Scene, src: &str, profile: bool) -> PipeRepo
             p.last_stmt_bare_selector = None;
             p.consumed_reads.clear();
             p.refined_reads.clear();
+            p.current_target = None;
+            p.last_fresh_certs = None;
+            p.pos_pool.clear();
+            p.kw_pool.clear();
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(t) = started {

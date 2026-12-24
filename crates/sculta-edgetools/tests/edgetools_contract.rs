@@ -266,19 +266,47 @@ fn validate_no_files_ring_health_and_comments() {
         v["output_dir"] = json!(dir);
         v["outputs"] = json!(["preview.png", "model.stl"]);
         v["emit_audit"] = json!(true);
-        v["code"]=json!("// ring\nrim = revolve([(2,0),(4,0),(4,1),(2,1)]) // open bore\nhub = pipe(4,2,1,segs=24) # second ring\ncap = revolve([(0,0),(1,0),(1,1),(0,1)])\narm = box(2/2,1,1,at=(2,0,0))\n | rot(0,90,0)");
+        v["code"] = json!("# ring (repeat first point for hollow ring in v0.5.0)\nrim = revolve([(2,0),(4,0),(4,1),(2,1),(2,0)]) # closed loop\nhub = pipe(4,2,1,segs=24) # second ring\ncap = revolve([(0,0),(1,0),(1,1),(0,1)])\nopen_warn = revolve([(2,0),(4,0),(4,1),(2,1)])\narm = box(5//2,1,1,at=(2,0,0))\n | rot(0,90,0)");
         let r = run(v);
         assert_eq!(r["action"], "validate");
-        assert_eq!(r["genusCounts"], json!({"0":2,"1":2}));
+        assert_eq!(r["genusCounts"], json!({"0":3,"1":2}));
         assert_eq!(r["wtBad"], 0);
         assert_eq!(r["nmBad"], 0);
-        assert!(r["warnings"].to_string().contains("world origin"));
+        let warns = r["warnings"].to_string();
+        assert!(warns.contains("world origin"), "warns: {warns}");
+        assert!(warns.contains("hollow ring"), "warns: {warns}");
         assert!(r["slowestPartsMs"].as_array().unwrap().len() >= 3);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
     let spec = run(json!({"action":"reference","kind":"spec_full"}));
     assert_eq!(spec["budget"]["truncated"], false);
     assert!(spec["spec"].as_str().unwrap().contains("bezier"));
+}
+
+#[test]
+fn v050_language_and_primitives_and_floor_div() {
+    let script = r#"units("mm")
+# v0.5.0 floor division, conditional, comprehension filter, new primitives
+n = 7 // 2
+k = 4 if n == 3 else 1
+xs = [i for i in range(6) if i >= k]
+ball = icosphere(5, subdiv=1)
+pill = capsule(2, 6, at=(20, 0, 0))
+egg = ellipsoid(4, 3, 2, at=(-20, 0, 0))
+row = box(2, 2, 2, at=[(i * 5, 20, 0) for i in xs])
+"#;
+    let req = ToolRequest::from_json_str(&json!({
+        "action": "build",
+        "code": script,
+        "outputs": []
+    }).to_string()).expect("req");
+    let res = dispatch(&req, &ProgressReporter::new(false)).expect("v0.5.0 build ok");
+    assert_eq!(res["status"], "succeeded");
+    assert_eq!(res["partCount"], 4);
+    assert_eq!(res["wtBad"], 0);
+    assert_eq!(res["nmBad"], 0);
+    let row = res["parts"].as_array().unwrap().iter().find(|p| p["name"] == "row").unwrap();
+    assert_eq!(row["size"][0], 7.0); // x=20..25 -> centers 20,25 with width 2 -> span 7.0 (xs=[4,5])
 }
 
 #[test]

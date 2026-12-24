@@ -2,9 +2,9 @@ apiVersion: edgetools.io/v1alpha1
 kind: ToolManifest
 metadata:
   id: edgetools-sculta-rs
-  version: "0.1.2"
+  version: "0.2.0"
   title: "Sculta Pure-Rust Headless 3D CAD, Modeling & DFM Engine"
-  summary: "Zero-dependency pure-Rust headless 3D polyhedral & analytic B-Rep modeling engine with 5 bounded actions (validate, build, inspect, dfm, reference): declarative Sculta-Pipe CAD modeling, watertight CSG booleans, multi-format export (GLB/STEP/3MF/STL/OBJ/PNG/SVG), STEP/mesh feature inspection, 3D printing & CNC DFM audits, and ISO 286 tolerance/fastener lookup."
+  summary: "Zero-dependency pure-Rust headless 3D polyhedral & analytic B-Rep modeling engine (Sculta v0.5.0 kernel) with 5 bounded actions (validate, build, inspect, dfm, reference): declarative Sculta-Pipe CAD modeling, watertight CSG booleans, multi-format export (GLB/STEP/3MF/STL/OBJ/PNG/SVG), STEP/mesh feature inspection, 3D printing & CNC DFM audits, and ISO 286 tolerance/fastener lookup."
   channel: official-open-source
   license: GPL-3.0-or-later
   repository: https://github.com/wrong-nebula/sculta
@@ -49,7 +49,7 @@ inputSchema:
       description: "Alias for action=validate. No files or rendering."
     code:
       type: string
-      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; [e for i in range(n)]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]) (3+ off-axis points form a ring, r=0 caps a solid), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Use rotate_local(rx,ry,rz) for bbox-centered rotation. Use action='validate' for diagnostics and kind='spec_full' for all topics. Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
+      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm; # comments; // is floor-div). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; a if c else b; [e for i in range(n) if c]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), icosphere(r,subdiv=1), ellipsoid(rx,ry,rz), capsule(r,h), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]) (repeat first pt for hollow ring), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), rotate_local(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Use action='validate' for diagnostics and kind='spec_full' for all topics. Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
     input_file:
       type: string
       description: "Optional staged input path or filename inside EDGETOOLS_INPUT_DIR (/inputs): .sculta, .step/.stp, .glb, .obj, or .stl (auto-selects sole file in /inputs when omitted)."
