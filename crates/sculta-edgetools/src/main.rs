@@ -24,9 +24,9 @@ fn print_usage() {
         "{TOOL_ID} v{TOOL_VERSION} (EdgeAgentsTools v1.1.4 zero-trust cli-json)\n\
          Usage:\n\
          \x20 echo '{{\"action\":\"build\",\"code\":\"units(\\\"mm\\\")\\np=box(40,20,5)\"}}' | {TOOL_ID}\n\
-         \x20 {TOOL_ID} --action <build|inspect|dfm|reference> [options]\n\
+         \x20 {TOOL_ID} --action <build|validate|inspect|dfm|reference> [options]\n\
          Options:\n\
-         \x20 --action <act>          build | inspect | dfm | reference\n\
+         \x20 --action <act>          build | validate | inspect | dfm | reference\n\
          \x20 --code <script>         Inline Sculta-Pipe / Sculta-DSL script\n\
          \x20 -i, --input <path>      Input file (.sculta/.step/.glb/.obj/.stl) or filename in EDGETOOLS_INPUT_DIR\n\
          \x20 -o, --output-dir <dir>  Output artifact directory (default: EDGETOOLS_OUTPUT_DIR or /outputs)\n\
@@ -36,14 +36,16 @@ fn print_usage() {
          \x20 --strict / --no-strict  Enforce strict watertight manifold checks (default: true)\n\
          \x20 --lint                  Run Layer A craftsmanship lint + assembly contact graph\n\
          \x20 --view <v>              quad | iso | front | back | right | left | top (default: quad)\n\
-         \x20 --size <px>             PNG render size 128..1024 (default: 512)\n\
+         \x20 --size <px>             PNG render size 128..2048 (default: 512)\n\
          \x20 --mode <print|cnc>      DFM mode (default: print)\n\
          \x20 --printer <id>          3D printer profile (default: bambu_p1s)\n\
          \x20 --material <id>         Filament/resin or CNC material\n\
          \x20 --machine <id>          CNC machine: 3axis | 5axis | lathe\n\
          \x20 --auto-orient           Enable 3D print auto-orientation\n\
-         \x20 --kind <k>              reference kind: spec | printers | materials | heat_inserts | iso_fit | fastener\n\
+         \x20 --kind <k>              reference kind: spec | spec_full | printers | materials | heat_inserts | iso_fit | fastener\n\
          \x20 --topic <t>             spec topic: deform | curves | uv | remesh | scene | gbnf\n\
+         \x20 --views <list>          Comma-separated build preview views\n\
+         \x20 --emit-audit            Include a full build report\n\
          \x20 --no-progress           Suppress stderr NDJSON progress events\n\
          \x20 --pretty                Pretty-print stdout JSON\n\
          \x20 -h, --help              Show help\n\
@@ -122,6 +124,14 @@ fn parse_cli() -> Result<CliMode, String> {
                 raw.lint = Some(true);
                 has_request_flags = true;
             }
+            "--views" => {
+                raw.views = Some(next_val(&mut args, "--views")?.split(',').map(str::to_string).collect());
+                has_request_flags = true;
+            }
+            "--emit-audit" => {
+                raw.emit_audit = Some(true);
+                has_request_flags = true;
+            }
             "--view" => {
                 raw.view = Some(next_val(&mut args, "--view")?);
                 has_request_flags = true;
@@ -198,18 +208,18 @@ fn emit_json(val: &Value, pretty: bool) {
 }
 
 fn emit_rejected(err: &ActionError, pretty: bool) {
-    emit_json(
-        &json!({
+    let response = json!({
             "schemaVersion": SCHEMA_VERSION,
             "tool": TOOL_ID,
             "status": "rejected",
             "error": {
                 "code": err.code,
-                "message": err.message,
-            }
-        }),
-        pretty,
-    );
+                "message": err.message.chars().take(512).collect::<String>(),
+            },
+            "issueCount": err.issues.len(),
+            "issues": err.issues,
+        });
+    emit_json(&sculta_edgetools::budget::enforce_stdout_budget(response, "error", None), pretty);
 }
 
 fn main() {

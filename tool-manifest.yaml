@@ -2,14 +2,15 @@ apiVersion: edgetools.io/v1alpha1
 kind: ToolManifest
 metadata:
   id: edgetools-sculta-rs
-  version: "0.1.1"
+  version: "0.1.2"
   title: "Sculta Pure-Rust Headless 3D CAD, Modeling & DFM Engine"
-  summary: "Zero-dependency pure-Rust headless 3D polyhedral & analytic B-Rep modeling engine with 4 bounded actions (build, inspect, dfm, reference): declarative Sculta-Pipe CAD modeling, watertight CSG booleans, multi-format export (GLB/STEP/3MF/STL/OBJ/PNG/SVG), STEP/mesh feature inspection, 3D printing & CNC DFM audits, and ISO 286 tolerance/fastener lookup."
+  summary: "Zero-dependency pure-Rust headless 3D polyhedral & analytic B-Rep modeling engine with 5 bounded actions (validate, build, inspect, dfm, reference): declarative Sculta-Pipe CAD modeling, watertight CSG booleans, multi-format export (GLB/STEP/3MF/STL/OBJ/PNG/SVG), STEP/mesh feature inspection, 3D printing & CNC DFM audits, and ISO 286 tolerance/fastener lookup."
   channel: official-open-source
   license: GPL-3.0-or-later
   repository: https://github.com/wrong-nebula/sculta
 runtime:
   protocol: cli-json
+  # Before publishing 0.1.2 replace the prior release digest with the new build digest.
   image: ghcr.io/jwawawawwa/edgetools-sculta-rs@sha256:f4215154820534fd601e049157f31b2f739fdfb3e9893cfaf2faa99e0f6060e8
   keepWarm: false
   entrypoint:
@@ -37,14 +38,18 @@ inputSchema:
       type: string
       enum:
         - build
+        - validate
         - inspect
         - dfm
         - reference
       default: build
-      description: "Action: 'build' (model/convert + export, default when code given), 'inspect' (invariants/CAD features/STEP/lint/probe, default on input_file), 'dfm' (3D print or CNC audit), 'reference' (spec/printers/materials/heat_inserts/iso_fit/fastener)."
+      description: "Action: 'validate' (script diagnostics without rendering or files), 'build' (model/convert + export, default when code given), 'inspect' (invariants/CAD features/STEP/lint/probe, default on input_file), 'dfm' (3D print or CNC audit), 'reference' (spec/printers/materials/heat_inserts/iso_fit/fastener)."
+    dryRun:
+      type: boolean
+      description: "Alias for action=validate. No files or rendering."
     code:
       type: string
-      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; [e for i in range(n)]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
+      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; [e for i in range(n)]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]) (3+ off-axis points form a ring, r=0 caps a solid), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Use rotate_local(rx,ry,rz) for bbox-centered rotation. Use action='validate' for diagnostics and kind='spec_full' for all topics. Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
     input_file:
       type: string
       description: "Optional staged input path or filename inside EDGETOOLS_INPUT_DIR (/inputs): .sculta, .step/.stp, .glb, .obj, or .stl (auto-selects sole file in /inputs when omitted)."
@@ -100,6 +105,22 @@ inputSchema:
         - 3d_print
         - architectural
       description: "Optional craftsmanship lint profile."
+    camera:
+      type: object
+      required: [pos, target, fov]
+      properties:
+        pos: { type: array, minItems: 3, maxItems: 3, items: { type: number } }
+        target: { type: array, minItems: 3, maxItems: 3, items: { type: number } }
+        up: { type: array, minItems: 3, maxItems: 3, items: { type: number } }
+        fov: { type: number, minimum: 0, maximum: 180 }
+      description: "Render preview_camera.png with a perspective camera, vertical FOV in degrees (0,180)."
+    views:
+      type: array
+      maxItems: 7
+      items:
+        type: string
+        enum: [quad, iso, front, back, rear, right, left, top]
+      description: "Render preview_<view>.png per view from one build. Rear maps to back. With views set, request model.glb explicitly if needed. Up to 8 files total."
     view:
       type: string
       enum:
@@ -115,9 +136,9 @@ inputSchema:
     size:
       type: integer
       minimum: 128
-      maximum: 1024
+      maximum: 2048
       default: 512
-      description: "Square PNG render resolution in pixels (128..1024, default: 512)."
+      description: "Square PNG render resolution in pixels (128..2048, default: 512)."
     params:
       type: object
       additionalProperties:
@@ -204,6 +225,7 @@ inputSchema:
       type: string
       enum:
         - spec
+        - spec_full
         - printers
         - materials
         - heat_inserts
@@ -247,4 +269,4 @@ inputSchema:
     emit_audit:
       type: boolean
       default: false
-      description: "Write optional audit.json alongside exported build artifacts."
+      description: "Write audit.json, or build_full.json for an oversized build. No automatic build report otherwise."

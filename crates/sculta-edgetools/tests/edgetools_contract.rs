@@ -250,3 +250,128 @@ part = box(30, 20, 8) | bevel(vertical, 2) | cut(cyl(4, 14))
     let _ = fs::remove_dir_all(&dir1);
     let _ = fs::remove_dir_all(&dir2);
 }
+
+#[test]
+fn validate_no_files_ring_health_and_comments() {
+    let dir = temp_test_dir("validate");
+    let run = |v| {
+        dispatch(
+            &ToolRequest::from_json_str(&serde_json::to_string(&v).unwrap()).unwrap(),
+            &ProgressReporter::new(false),
+        )
+        .unwrap()
+    };
+    for v in [json!({"action":"validate"}), json!({"action":"build","dryRun":true})] {
+        let mut v = v;
+        v["output_dir"] = json!(dir);
+        v["outputs"] = json!(["preview.png", "model.stl"]);
+        v["emit_audit"] = json!(true);
+        v["code"]=json!("// ring\nrim = revolve([(2,0),(4,0),(4,1),(2,1)]) // open bore\nhub = pipe(4,2,1,segs=24) # second ring\ncap = revolve([(0,0),(1,0),(1,1),(0,1)])\narm = box(2/2,1,1,at=(2,0,0))\n | rot(0,90,0)");
+        let r = run(v);
+        assert_eq!(r["action"], "validate");
+        assert_eq!(r["genusCounts"], json!({"0":2,"1":2}));
+        assert_eq!(r["wtBad"], 0);
+        assert_eq!(r["nmBad"], 0);
+        assert!(r["warnings"].to_string().contains("world origin"));
+        assert!(r["slowestPartsMs"].as_array().unwrap().len() >= 3);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    let spec = run(json!({"action":"reference","kind":"spec_full"}));
+    assert_eq!(spec["budget"]["truncated"], false);
+    assert!(spec["spec"].as_str().unwrap().contains("bezier"));
+}
+
+#[test]
+fn collect_multiple_script_issues() {
+    for action in ["build", "validate"] {
+        let v = json!({"action":action,"code":"a = box(1:2,3)\nb = missing_shape(2)\nc = extrude2d([(0,0),(2,2),(0,2),(2,0)],0,1)\nd = box(1,1,1)"});
+        let err = dispatch(
+            &ToolRequest::from_json_str(&v.to_string()).unwrap(),
+            &ProgressReporter::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(err.issues.len(), 3, "{:?}", err);
+        assert_eq!(err.issues[0]["col"], 10);
+        for (i, issue) in err.issues.iter().enumerate() {
+            assert_eq!(issue["line"], i + 1);
+            assert!(!issue["snippet"].as_str().unwrap().is_empty());
+            assert!(!issue["fixHint"].as_str().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn large_build_report_is_opt_in() {
+    let dir = temp_test_dir("overflow");
+    let code = (0..80)
+        .map(|i| format!("box{i} = box(1,1,1)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for emit in [false, true] {
+        let req = json!({"action":"build","code":code,"outputs":[],"output_dir":dir,"emit_audit":emit});
+        let result = dispatch(
+            &ToolRequest::from_json_str(&req.to_string()).unwrap(),
+            &ProgressReporter::new(false),
+        )
+        .unwrap();
+        assert!(result.to_string().len() <= STDOUT_BUDGET_BYTES);
+        assert_eq!(result["genusCounts"]["0"], 80);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), usize::from(emit));
+        assert_eq!(dir.join("build_full.json").is_file(), emit);
+    }
+}
+
+#[test]
+fn axial_profiles_pivot_and_copies() {
+    let code = r#"a = extrude_x([(2,3),(4,3),(4,6),(2,6)],10,15)
+b = extrude_y([(2,3),(4,3),(4,6),(2,6)],10,15)
+c = box(4,2,2,at=(10,0,0)) | rotate_local(0,0,90)
+c | mirror_copy(x, "_other")
+wing = extrude_y(airfoil(100,10,2,4),0,12)
+ring = pipe(3,2,4)
+assert_genus(ring,1)
+assert_watertight()
+sec = [(0,[(0,0),(1,0),(1,1),(0,1)]),(2,[(0,0),(1,0),(1,1),(0,1)])]
+d = loft_x(sec)
+e = loft_y(sec)"#;
+    let run = |code: &str| {
+        dispatch(
+            &ToolRequest::from_json_str(&json!({"action":"build","code":code,"outputs":[]}).to_string()).unwrap(),
+            &ProgressReporter::new(false),
+        )
+    };
+    let result = run(code).unwrap();
+    let find = |name: &str| {
+        result["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find("a")["bboxMin"], json!([10.0, 2.0, 3.0]));
+    assert_eq!(find("b")["bboxMax"], json!([4.0, 15.0, 6.0]));
+    assert_eq!(find("c")["bboxMin"], json!([9.0, -2.0, -1.0]));
+    assert_eq!(find("c_other")["bboxMax"], json!([-9.0, 2.0, 1.0]));
+    assert_eq!(find("d")["size"][0], 2.0);
+    assert_eq!(find("e")["size"][1], 2.0);
+    assert_eq!(find("wing")["watertight"], true);
+    assert!(run("p = box(1,2,3)\nassert_genus(p,1)").is_err());
+}
+
+#[test]
+fn batch_views_use_one_scene_and_respect_file_limit() {
+    let dir = temp_test_dir("views");
+    let mut v = json!({"action":"build","code":"p=box(1,2,3)","views":["iso","rear"],"camera":{"pos":[4,4,4],"target":[0,0,0],"fov":50},"output_dir":dir,"size":128});
+    let req = ToolRequest::from_json_str(&v.to_string()).unwrap();
+    let result = dispatch(&req, &ProgressReporter::new(false)).unwrap();
+    assert_eq!(result["artifacts"].as_array().unwrap().len(), 3);
+    assert!(dir.join("preview_camera.png").is_file());
+    assert!(dir.join("preview_iso.png").is_file() && dir.join("preview_back.png").is_file());
+    v["views"] = json!(["rear", "back"]);
+    assert!(ToolRequest::from_json_str(&v.to_string()).is_err());
+    v["views"] = json!(["front", "iso", "left", "top", "back", "right", "quad"]);
+    v["outputs"] = json!(["a.glb", "b.stl"]);
+    assert!(ToolRequest::from_json_str(&v.to_string()).is_err());
+}

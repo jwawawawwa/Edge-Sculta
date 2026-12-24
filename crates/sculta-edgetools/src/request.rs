@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
     Build,
+    Validate,
     Inspect,
     Dfm,
     Reference,
@@ -17,6 +18,7 @@ impl ActionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Build => "build",
+            Self::Validate => "validate",
             Self::Inspect => "inspect",
             Self::Dfm => "dfm",
             Self::Reference => "reference",
@@ -26,11 +28,12 @@ impl ActionKind {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "build" => Ok(Self::Build),
+            "validate" => Ok(Self::Validate),
             "inspect" => Ok(Self::Inspect),
             "dfm" => Ok(Self::Dfm),
             "reference" => Ok(Self::Reference),
             other => Err(format!(
-                "unknown action '{other}' (expected: build, inspect, dfm, reference)"
+                "unknown action '{other}' (expected: build, validate, inspect, dfm, reference)"
             )),
         }
     }
@@ -62,6 +65,7 @@ impl DfmMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceKind {
     Spec,
+    SpecFull,
     Printers,
     Materials,
     HeatInserts,
@@ -73,6 +77,7 @@ impl ReferenceKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Spec => "spec",
+            Self::SpecFull => "spec_full",
             Self::Printers => "printers",
             Self::Materials => "materials",
             Self::HeatInserts => "heat_inserts",
@@ -84,21 +89,33 @@ impl ReferenceKind {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "spec" => Ok(Self::Spec),
+            "spec_full" => Ok(Self::SpecFull),
             "printers" | "printer" => Ok(Self::Printers),
             "materials" | "material" => Ok(Self::Materials),
             "heat_inserts" | "heat_insert" | "inserts" => Ok(Self::HeatInserts),
             "iso_fit" | "fit" => Ok(Self::IsoFit),
             "fastener" | "fasteners" | "hardware" => Ok(Self::Fastener),
             other => Err(format!(
-                "unknown reference kind '{other}' (expected: spec, printers, materials, heat_inserts, iso_fit, fastener)"
+                "unknown reference kind '{other}' (expected: spec, spec_full, printers, materials, heat_inserts, iso_fit, fastener)"
             )),
         }
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraRequest {
+    pub pos: [f64; 3],
+    pub target: [f64; 3],
+    pub up: Option<[f64; 3]>,
+    pub fov: f64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct RawRequest {
+    #[serde(rename = "dryRun")]
+    pub dry_run: Option<bool>,
     pub action: Option<String>,
     pub code: Option<String>,
     pub input_file: Option<String>,
@@ -113,6 +130,8 @@ pub struct RawRequest {
     pub lint: Option<bool>,
     pub lint_profile: Option<String>,
     pub view: Option<String>,
+    pub views: Option<Vec<String>>,
+    pub camera: Option<CameraRequest>,
     pub size: Option<usize>,
     pub params: Option<BTreeMap<String, f64>>,
     pub enforce_bounds: Option<bool>,
@@ -154,6 +173,8 @@ pub struct ToolRequest {
     pub lint: bool,
     pub lint_profile: Option<String>,
     pub view: String,
+    pub views: Vec<String>,
+    pub camera: Option<CameraRequest>,
     pub size: usize,
     pub params: BTreeMap<String, f64>,
     pub enforce_bounds: bool,
@@ -210,6 +231,11 @@ impl ToolRequest {
             }
         };
 
+        let action = if raw.dry_run == Some(true) {
+            ActionKind::Validate
+        } else {
+            action
+        };
         if let Some(ref outs) = raw.outputs {
             if outs.len() > MAX_OUTPUT_FILES {
                 return Err(format!(
@@ -244,6 +270,42 @@ impl ToolRequest {
                     "unknown view '{other}' (expected: quad, iso, front, back, right, left, top)"
                 ));
             }
+        }
+
+        let mut views = Vec::new();
+        for value in raw.views.unwrap_or_default() {
+            if action != ActionKind::Build && action != ActionKind::Validate {
+                return Err("views is available on build only".into());
+            }
+            let name = value.trim().to_ascii_lowercase();
+            let name = if name == "rear" { "back".to_string() } else { name };
+            if !matches!(
+                name.as_str(),
+                "quad" | "iso" | "front" | "back" | "right" | "left" | "top"
+            ) {
+                return Err(format!("unknown preview view '{name}'"));
+            }
+            let filename = format!("preview_{name}.png");
+            if views.contains(&name) || raw.outputs.as_ref().is_some_and(|v| v.contains(&filename)) {
+                return Err(format!("duplicate view output {filename}"));
+            }
+            views.push(name);
+        }
+        if let Some(camera) = &raw.camera {
+            if !matches!(action, ActionKind::Build | ActionKind::Validate)
+                || !(camera.fov > 0.0 && camera.fov < 180.0)
+                || camera.pos == camera.target
+                || raw
+                    .outputs
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(|s| s == "preview_camera.png"))
+            {
+                return Err("invalid camera, action or duplicate preview_camera.png".into());
+            }
+            views.push("camera".into());
+        }
+        if views.len() + raw.outputs.as_ref().map_or(0, Vec::len) > MAX_OUTPUT_FILES {
+            return Err(format!("outputs and views exceed {MAX_OUTPUT_FILES} files"));
         }
 
         let size = raw
@@ -290,6 +352,8 @@ impl ToolRequest {
             lint: raw.lint.unwrap_or(false),
             lint_profile: raw.lint_profile.filter(|s| !s.trim().is_empty()),
             view,
+            views,
+            camera: raw.camera,
             size,
             params: raw.params.unwrap_or_default(),
             enforce_bounds: raw.enforce_bounds.unwrap_or(true),

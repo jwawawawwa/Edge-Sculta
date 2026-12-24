@@ -20,5 +20,5 @@ pub const MAX_TOTAL_ASSETS_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_OUTPUT_FILES: usize = 8;
 pub const MAX_STATEMENTS: usize = 1_024;
 pub const MIN_PNG_SIZE: usize = 128;
-pub const MAX_PNG_SIZE: usize = 1_024;
+pub const MAX_PNG_SIZE: usize = 2_048;
 pub const DEFAULT_PNG_SIZE: usize = 512;

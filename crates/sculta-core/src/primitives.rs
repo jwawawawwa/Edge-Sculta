@@ -295,7 +295,8 @@ pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usi
 }
 
 /// Revolve a 2D (radius, z) profile around the Z axis to form a watertight solid of revolution.
-/// If the first or last point has radius > 0, it is automatically closed to the Z axis at that Z.
+/// Three or more off-axis points enclose a ring. Include radius zero to cap
+/// a solid, or pass a two-point profile for the legacy cylinder/cone form.
 pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     if profile.len() < 2 {
         return Err("revolve profile requires at least 2 (r, z) points".into());
@@ -324,10 +325,15 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
         return Err("revolve profile collapsed to fewer than 2 distinct points".into());
     }
     let last = *pts.last().expect("revolve profile has at least 2 points");
-    let closed_loop = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
-    if closed_loop {
+    let repeated = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
+    if repeated {
         pts.pop();
-    } else {
+        if pts.len() < 3 {
+            return Err("revolve: a closed profile needs at least three distinct points".into());
+        }
+    }
+    let closed_loop = repeated || (pts.len() >= 3 && pts.iter().all(|&(r, _)| r > 1e-7));
+    if !closed_loop {
         if pts[0].0 > 1e-7 {
             pts.insert(0, (0.0, pts[0].1));
         }

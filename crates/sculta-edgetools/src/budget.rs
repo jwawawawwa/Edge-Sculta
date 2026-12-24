@@ -14,24 +14,23 @@ pub fn enforce_stdout_budget(
     action_name: &str,
     out_dir: Option<&Path>,
 ) -> Value {
-    let raw_full = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-
-    // Reserve small slack for the `budget` metadata field itself.
-    let probe_with_budget = with_budget_field(&payload, false, raw_full.len(), None);
-    let probe_bytes = serde_json::to_string(&probe_with_budget)
-        .map(|s| s.len())
-        .unwrap_or(usize::MAX);
-    if probe_bytes <= STDOUT_BUDGET_BYTES {
-        return with_budget_field(&payload, false, probe_bytes, None);
+    // The budget object adds fewer than 100 bytes. Measure the unmodified
+    // response once, without cloning the full parts array for a size probe.
+    let raw = serde_json::to_vec(&payload).unwrap_or_default();
+    if raw.len() <= STDOUT_BUDGET_BYTES {
+        let probe = with_budget_field(&payload, false, raw.len(), None);
+        let len = serde_json::to_vec(&probe).map_or(usize::MAX, |b| b.len());
+        if len <= STDOUT_BUDGET_BYTES {
+            return with_budget_field(&payload, false, len, None);
+        }
     }
-
-    // Exceeds budget: spill full JSON to /outputs/<action>_full.json if mounted.
     let overflow_file = out_dir.and_then(|dir| {
         let fname = format!("{action_name}_full.json");
-        write_output_artifact(dir, &fname, "json", raw_full.as_bytes())
+        write_output_artifact(dir, &fname, "json", &raw)
             .ok()
             .map(|meta| meta.name)
     });
+    drop(raw);
 
     // Progressive deterministic trimming of large arrays & nested arrays.
     for cap in [32usize, 16, 8, 4, 2, 1, 0] {
@@ -73,8 +72,30 @@ pub fn enforce_stdout_budget(
         }
     }
 
-    let final_len = serde_json::to_string(&payload).map(|s| s.len()).unwrap_or(0);
-    with_budget_field(&payload, true, final_len, overflow_file.as_deref())
+    // A large nested map or arbitrary string can survive the array passes.
+    let mut minimal = json!({});
+    for key in [
+        "schemaVersion",
+        "tool",
+        "version",
+        "action",
+        "status",
+        "valid",
+        "partCount",
+        "issueCount",
+        "wtBad",
+        "nmBad",
+        "bboxGlobal",
+        "error",
+    ] {
+        if let Some(value) = payload.get(key) {
+            if serde_json::to_vec(value).is_ok_and(|b| b.len() <= 1024) {
+                minimal[key] = value.clone();
+            }
+        }
+    }
+    let len = serde_json::to_vec(&minimal).map_or(0, |s| s.len());
+    with_budget_field(&minimal, true, len, overflow_file.as_deref())
 }
 
 fn with_budget_field(
@@ -101,7 +122,10 @@ fn trim_large_fields(val: &mut Value, max_items: usize) {
     match val {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
-                if matches!(k.as_str(), "artifacts" | "budget" | "error") {
+                if matches!(
+                    k.as_str(),
+                    "artifacts" | "budget" | "error" | "bboxGlobal" | "genusCounts"
+                ) {
                     continue;
                 }
                 match v {

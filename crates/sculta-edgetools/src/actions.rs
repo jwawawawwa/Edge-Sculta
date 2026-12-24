@@ -1,4 +1,4 @@
-//! High-cohesion 4-action dispatcher (`build`, `inspect`, `dfm`, `reference`) for EdgeAgentsTools.
+//! High-cohesion dispatcher (`validate`, `build`, `inspect`, `dfm`, `reference`) for EdgeAgentsTools.
 
 use crate::budget::enforce_stdout_budget;
 use crate::progress::ProgressReporter;
@@ -36,6 +36,7 @@ use std::path::Path;
 pub struct ActionError {
     pub code: &'static str,
     pub message: String,
+    pub issues: Vec<Value>,
 }
 
 impl ActionError {
@@ -43,6 +44,7 @@ impl ActionError {
         Self {
             code,
             message: message.into(),
+            issues: Vec::new(),
         }
     }
 }
@@ -57,6 +59,7 @@ struct PartSummary {
     watertight: bool,
     consistent_winding: bool,
     non_manifold_edges: usize,
+    non_manifold_verts: usize,
     boundary_edges: usize,
     genus: i64,
     components: usize,
@@ -78,6 +81,7 @@ impl PartSummary {
             watertight: inv.watertight,
             consistent_winding: inv.consistent_winding,
             non_manifold_edges: inv.non_manifold_edges,
+            non_manifold_verts: inv.non_manifold_verts,
             boundary_edges: inv.boundary_edges,
             genus: inv.genus,
             components: inv.components,
@@ -102,6 +106,7 @@ struct LoadedModel {
     step_summary: Option<StepDocumentSummary>,
     eval_notes: Vec<String>,
     eval_warnings: Vec<String>,
+    timings: Vec<(String, f64)>,
 }
 
 fn round6(v: f64) -> f64 {
@@ -118,6 +123,7 @@ fn round_vec3(v: [f64; 3]) -> [f64; 3] {
 
 pub fn dispatch(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, ActionError> {
     match req.action {
+        ActionKind::Validate => run_validate(req, progress),
         ActionKind::Build => run_build(req, progress),
         ActionKind::Inspect => run_inspect(req, progress),
         ActionKind::Dfm => run_dfm(req, progress),
@@ -154,6 +160,7 @@ fn load_model_from_request(
             req.enforce_bounds,
             &input_dir,
             "inline",
+            req.action == ActionKind::Validate,
             progress,
         );
     }
@@ -176,6 +183,12 @@ fn load_model_from_request(
         .unwrap_or("")
         .to_ascii_lowercase();
 
+    if req.action == ActionKind::Validate && ext != "sculta" {
+        return Err(ActionError::new(
+            "INVALID_SCRIPT",
+            "validate expects code or a staged .sculta script",
+        ));
+    }
     match ext.as_str() {
         "sculta" => {
             let src = std::str::from_utf8(&bytes)
@@ -190,6 +203,7 @@ fn load_model_from_request(
                 req.enforce_bounds,
                 &input_dir,
                 &label,
+                req.action == ActionKind::Validate,
                 progress,
             )
         }
@@ -214,6 +228,7 @@ fn load_model_from_request(
                 step_summary: Some(imported.summary),
                 eval_notes: Vec::new(),
                 eval_warnings: Vec::new(),
+                timings: Vec::new(),
             })
         }
         "glb" | "obj" | "stl" => {
@@ -272,6 +287,7 @@ fn load_model_from_request(
                 step_summary: None,
                 eval_notes: Vec::new(),
                 eval_warnings: Vec::new(),
+                timings: Vec::new(),
             })
         }
         other => Err(ActionError::new(
@@ -296,15 +312,15 @@ fn evaluate_script_sandboxed(
     enforce_bounds: bool,
     input_dir: &Path,
     label: &str,
+    validate: bool,
     progress: &ProgressReporter,
 ) -> Result<LoadedModel, ActionError> {
     let dialect = Dialect::parse_name(dialect_str)
         .map_err(|e| ActionError::new("INVALID_DIALECT", e))?;
 
     let (effective_src, param_schema) = if dialect == Dialect::Pipe {
-        let base_schema = extract_params(src);
         if params.is_empty() {
-            (src.to_string(), Some(base_schema))
+            (src.to_string(), Some(extract_params(src)))
         } else {
             let (updated_schema, rewritten) = apply_param_overrides(src, params, enforce_bounds)
                 .map_err(|e| ActionError::new("PARAM_OVERRIDE_FAILED", e.to_string()))?;
@@ -321,14 +337,43 @@ fn evaluate_script_sandboxed(
         .map_err(|e| ActionError::new("SANDBOX_ERROR", e))?;
 
     progress.emit("eval", 35, "Executing Sculta geometry kernel");
-    let obs = eval_script_with_unit_typed(&mut scene, dialect, &effective_src, unit_opt).map_err(
-        |err| match err {
-            LangError::InvariantViolation { .. } => {
-                ActionError::new("INVARIANT_VIOLATION", err.to_string())
+    let mut timings = Vec::new();
+    let mut warnings = Vec::new();
+    let obs = if dialect == Dialect::Pipe && validate {
+        if let Some(unit) = unit_opt {
+            scene.unit = unit;
+        }
+        let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &effective_src, true);
+        if !report.issues.is_empty() {
+            let code = if report.invariant_failed {
+                "INVARIANT_VIOLATION"
+            } else {
+                "EVAL_FAILED"
+            };
+            return Err(diagnostic_error(code, &effective_src, report.issues));
+        }
+        warnings = report.warnings;
+        timings = report.timings;
+        scene.observe(0.0, None)
+    } else {
+        eval_script_with_unit_typed(&mut scene, dialect, &effective_src, unit_opt).map_err(|err| {
+            let code = match err {
+                LangError::InvariantViolation { .. } => "INVARIANT_VIOLATION",
+                LangError::Message(_) => "EVAL_FAILED",
+            };
+            if dialect == Dialect::Pipe {
+                if let Some(unit) = unit_opt {
+                    scene.unit = unit;
+                }
+                let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &effective_src, false);
+                if !report.issues.is_empty() {
+                    return diagnostic_error(code, &effective_src, report.issues);
+                }
             }
-            LangError::Message(m) => ActionError::new("EVAL_FAILED", m),
-        },
-    )?;
+            ActionError::new(code, err.to_string())
+        })?
+    };
+    warnings.extend(obs.warnings);
 
     if scene.part_names().is_empty() {
         return Err(ActionError::new(
@@ -353,7 +398,8 @@ fn evaluate_script_sandboxed(
         param_schema,
         step_summary: None,
         eval_notes,
-        eval_warnings: obs.warnings,
+        eval_warnings: warnings,
+        timings,
     })
 }
 
@@ -498,12 +544,25 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
     };
 
     // Smart One-Shot Default: when out_dir is mounted and outputs is omitted, emit model.glb + preview.png.
-    let target_outputs: Vec<String> = match (&req.outputs, &out_dir) {
+    let mut target_outputs: Vec<String> = match (&req.outputs, &out_dir) {
         (Some(explicit), _) => explicit.clone(),
+        (None, _) if !req.views.is_empty() => Vec::new(),
         (None, Some(_)) => vec!["model.glb".to_string(), "preview.png".to_string()],
         (None, None) => Vec::new(),
     };
 
+    target_outputs.extend(req.views.iter().map(|v| format!("preview_{v}.png")));
+    if req.emit_audit
+        && (target_outputs.len() >= crate::MAX_OUTPUT_FILES
+            || target_outputs
+                .iter()
+                .any(|s| matches!(s.as_str(), "audit.json" | "build_full.json")))
+    {
+        return Err(ActionError::new(
+            "INVALID_REQUEST",
+            "reserve a free output slot for the audit file",
+        ));
+    }
     let mut artifacts = Vec::new();
     if !target_outputs.is_empty() {
         let dir = out_dir.as_deref().ok_or_else(|| {
@@ -512,20 +571,72 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
                 "outputs requested but neither output_dir nor EDGETOOLS_OUTPUT_DIR is set",
             )
         })?;
-        progress.emit(
-            "export",
-            80,
-            &format!("Exporting {} artifact(s)", target_outputs.len()),
-        );
-        artifacts = export_scene_outputs(
-            &model.scene,
-            &target_outputs,
-            dir,
-            export_whole_scene,
-            req.part.as_deref(),
-            &req.view,
-            req.size,
-        )?;
+        let mut preview_mesh = None;
+        for (i, filename) in target_outputs.iter().enumerate() {
+            let view = i
+                .checked_sub(target_outputs.len() - req.views.len())
+                .map_or(req.view.as_str(), |index| req.views[index].as_str());
+            let ext = filename.rsplit('.').next().unwrap_or_default();
+            let stage = if ext.eq_ignore_ascii_case("png") {
+                "render"
+            } else {
+                "export"
+            };
+            progress.emit(
+                stage,
+                80 + (i * 19 / target_outputs.len()) as u8,
+                &format!("{stage} {filename}"),
+            );
+            if ext.eq_ignore_ascii_case("png") {
+                let mesh = match &preview_mesh {
+                    Some(m) => m,
+                    None => {
+                        let merged = if export_whole_scene {
+                            model.scene.merged_scene_mesh()
+                        } else {
+                            model.scene.merged_mesh(req.part.as_deref())
+                        };
+                        preview_mesh.insert(merged.map_err(|e| ActionError::new("RENDER_FAILED", e.to_string()))?)
+                    }
+                };
+                let png = if let Some(c) = req.camera.as_ref().filter(|_| view == "camera") {
+                    let up = if c.pos[..2] == c.target[..2] {
+                        [0., 1., 0.]
+                    } else {
+                        [0., 0., 1.]
+                    };
+                    sculta_core::render::render_camera_png_bytes(
+                        mesh,
+                        &sculta_core::render::Camera {
+                            eye: c.pos,
+                            target: c.target,
+                            up: c.up.unwrap_or(up),
+                            width: req.size,
+                            height: req.size,
+                            ortho_height: None,
+                            fov_y_degrees: Some(c.fov),
+                        },
+                    )
+                } else {
+                    sculta_core::render::render_view_png_bytes(mesh, req.size, view)
+                }
+                .map_err(|e| ActionError::new("RENDER_FAILED", e))?;
+                artifacts.push(
+                    write_output_artifact(dir, filename, "png", &png)
+                        .map_err(|e| ActionError::new("ARTIFACT_WRITE_FAILED", e))?,
+                );
+                continue;
+            }
+            artifacts.extend(export_scene_outputs(
+                &model.scene,
+                std::slice::from_ref(filename),
+                dir,
+                export_whole_scene,
+                req.part.as_deref(),
+                view,
+                req.size,
+            )?);
+        }
     }
 
     let mut payload = json!({
@@ -541,7 +652,7 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
             "strict": req.strict,
         },
         "partCount": parts.len(),
-        "parts": parts,
+        "parts": if !req.emit_audit && parts.len() > 48 { Value::Null } else { json!(parts) },
         "artifacts": artifacts,
     });
 
@@ -566,11 +677,13 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
         }
     }
 
+    add_health(&mut payload, &parts);
     if req.emit_audit {
         if let Some(ref dir) = out_dir {
             let audit_bytes = serde_json::to_vec(&payload)
                 .map_err(|e| ActionError::new("SERIALIZE_ERROR", e.to_string()))?;
-            let audit_meta = write_output_artifact(dir, "audit.json", "json", &audit_bytes)
+            let filename = if audit_bytes.len() > crate::STDOUT_BUDGET_BYTES { "build_full.json" } else { "audit.json" };
+            let audit_meta = write_output_artifact(dir, filename, "json", &audit_bytes)
                 .map_err(|e| ActionError::new("ARTIFACT_WRITE_FAILED", e))?;
             if let Some(arr) = payload.get_mut("artifacts").and_then(|v| v.as_array_mut()) {
                 arr.push(json!(audit_meta));
@@ -579,7 +692,20 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
     }
 
     progress.emit("done", 100, "Build complete");
-    Ok(enforce_stdout_budget(payload, "build", out_dir.as_deref()))
+    // audit.json or build_full.json already contains the full array if requested.
+    let compact = parts.len() > 48;
+    if compact {
+        payload["parts"] = json!(parts
+            .iter()
+            .filter(|p| !p.watertight || p.non_manifold_edges > 0 || p.non_manifold_verts > 0 || !p.consistent_winding)
+            .collect::<Vec<_>>());
+        payload["partsMode"] = json!("issues");
+    }
+    let mut result = enforce_stdout_budget(payload, "build", None);
+    if compact {
+        result["budget"]["truncated"] = json!(true);
+    }
+    Ok(result)
 }
 
 fn run_inspect(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, ActionError> {
@@ -995,6 +1121,14 @@ fn run_reference(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value
     );
 
     let body = match req.reference_kind {
+        ReferenceKind::SpecFull => {
+            let mut text = String::from(SPEC_PIPE);
+            for topic in ["deform", "curves", "uv", "remesh", "scene"] {
+                text.push('\n');
+                text.push_str(spec_topic(topic).map_err(|e| ActionError::new("UNKNOWN_TOPIC", e))?);
+            }
+            json!({"dialect":"pipe", "spec":text, "gbnf":SPEC_PIPE_GBNF})
+        }
         ReferenceKind::Spec => {
             if let Some(ref topic) = req.topic {
                 if topic.eq_ignore_ascii_case("gbnf") {
@@ -1142,4 +1276,71 @@ fn run_reference(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value
     progress.emit("done", 100, "Reference lookup complete");
     // Reference never writes to /outputs.
     Ok(enforce_stdout_budget(payload, "reference", None))
+}
+
+fn diagnostic_error(code: &'static str, src: &str, issues: Vec<sculta_lang::pipeline::PipeIssue>) -> ActionError {
+    let mut err = ActionError::new(code, issues[0].message.clone());
+    let mut lines = src.lines().enumerate().peekable();
+    for issue in issues {
+        let msg = issue.message;
+        let hint = if msg.contains("smooth") {
+            "Use smooth(angle), without a face selector."
+        } else if msg.contains("intersect") || msg.contains("manifold") {
+            "Check profile winding, crossing edges, duplicate points and zero-thickness contacts."
+        } else if msg.contains("unknown") || msg.contains("undefined") {
+            "Check the name, definition order and reference(kind=spec_full)."
+        } else {
+            "Check arguments, punctuation and paired brackets. Use # or // for comments."
+        };
+        while lines.peek().is_some_and(|(i, _)| *i + 1 < issue.line) {
+            lines.next();
+        }
+        let line = lines.peek().map_or("", |(_, text)| *text);
+        err.issues.push(json!({"line":issue.line,"col":issue.col,
+            "message":msg.chars().take(240).collect::<String>(),
+            "snippet":line.chars().skip(issue.col.saturating_sub(50)).take(120).collect::<String>(),
+            "fixHint":hint}));
+    }
+    err
+}
+
+fn add_health(payload: &mut Value, parts: &[PartSummary]) {
+    let Some(first) = parts.first() else {
+        return;
+    };
+    let (mut lo, mut hi) = (first.bbox_min, first.bbox_max);
+    let mut counts = BTreeMap::new();
+    for p in parts {
+        *counts.entry(p.genus).or_insert(0usize) += 1;
+        for i in 0..3 {
+            lo[i] = lo[i].min(p.bbox_min[i]);
+            hi[i] = hi[i].max(p.bbox_max[i]);
+        }
+    }
+    payload["bboxGlobal"] = json!({"min":lo,"max":hi});
+    payload["genusCounts"] = json!(counts);
+    payload["wtBad"] = json!(parts.iter().filter(|p| !p.watertight).count());
+    payload["nmBad"] = json!(parts
+        .iter()
+        .filter(|p| p.non_manifold_edges > 0 || p.non_manifold_verts > 0 || !p.consistent_winding)
+        .count());
+}
+
+fn run_validate(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, ActionError> {
+    // Never resolve/create an output directory, even for dryRun + explicit outputs.
+    let mut model = load_model_from_request(req, true, progress)?;
+    let parts = collect_part_summaries(&model.scene, None)?;
+    model.timings.sort_by(|a, b| b.1.total_cmp(&a.1));
+    model.timings.retain(|(name, _)| model.scene.get_part(name).is_ok());
+    model.timings.truncate(5);
+    for (_, ms) in &mut model.timings {
+        *ms = (*ms * 1000.0).round() / 1000.0;
+    }
+    let mut payload = json!({"schemaVersion":SCHEMA_VERSION,"tool":TOOL_ID,"version":TOOL_VERSION,
+        "action":"validate","status":"succeeded","valid":true,"partCount":parts.len(),
+        "genus":parts.iter().map(|p| (&p.name,p.genus)).collect::<Vec<_>>(),
+        "warnings":model.eval_warnings,"slowestPartsMs":model.timings,"artifacts":[]});
+    add_health(&mut payload, &parts);
+    progress.emit("done", 100, "Validation complete");
+    Ok(enforce_stdout_budget(payload, "validate", None))
 }

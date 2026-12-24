@@ -85,7 +85,7 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             line += 1;
             continue;
         }
-        if c == '#' {
+        if c == '#' || (c == '/' && chars.get(i + 1) == Some(&'/')) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -103,7 +103,7 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                         i += 1;
                     } else if chars[i] == ' ' || chars[i] == '\t' || chars[i] == '\r' {
                         i += 1;
-                    } else if chars[i] == '#' {
+                    } else if chars[i] == '#' || (chars[i] == '/' && chars.get(i + 1) == Some(&'/')) {
                         while i < chars.len() && chars[i] != '\n' {
                             i += 1;
                         }
@@ -493,12 +493,15 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "cone" | "frustum" => 4,
         "sphere" => 2,
         "torus" => 3,
+        "assert_genus" => 2,
+        "assert_watertight" => 0,
+        "airfoil" => 4,
         "revolve" => 2,
         "arc_tube" => 7,
         "tube" => 3,
-        "extrude2d" => 3,
+        "extrude2d" | "extrude_x" | "extrude_y" => 3,
         "pipe" | "hollow_cyl" => 5,
-        "loft" => 3,
+        "loft" | "loft_x" | "loft_y" => 3,
         "sheet" => 3,
         "thread" | "helix" => 5,
         "sweep" => 2,
@@ -520,7 +523,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "bevel" => 3,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
-        "move" | "translate" | "rot" | "rotate" | "scale" => 3,
+        "move" | "translate" | "rot" | "rotate" | "rotate_local" | "scale" => 3,
         "color" => 4,
         "align_z0" => 1,
         "align" => 3,
@@ -565,15 +568,15 @@ fn check_positional_slots(n: usize, slots: &[&str], kw: &HashMap<String, Val>, c
 
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
-    "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "load_scene", "load_solid", "bezier", "nurbs",
+    "pipe", "hollow_cyl", "loft", "loft_x", "loft_y", "extrude_x", "extrude_y", "airfoil", "assert_genus", "assert_watertight", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "load_scene", "load_solid", "bezier", "nurbs",
     "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad", "floor", "ceil", "round", "min", "max", "clamp", "pow", "rand",
 ];
 
 const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
-    "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
-    "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
+    "subdiv", "move", "translate", "rot", "rotate", "rotate_local", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
+    "color", "mirror", "mirror_copy", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
     "solidify", "deform", "unwrap", "uv", "vcolor", "bake_color", "remesh", "bisect", "pivot", "group",
 ];
 
@@ -663,12 +666,15 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "sphere" => &["r", "radius", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
         "torus" => &["R", "major", "r", "minor", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
+        "assert_genus" => &["part", "genus"],
+        "assert_watertight" => &[],
+        "airfoil" => &["chord", "thick", "camber", "aoa"],
         "revolve" => &["profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "rot", "rotate", "z0"],
         "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
-        "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
+        "extrude2d" | "extrude_x" | "extrude_y" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
-        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "rot", "rotate", "at", "center", "z0"],
+        "loft" | "loft_x" | "loft_y" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
         "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
@@ -691,7 +697,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
         "subsurf" | "subdiv" => &["levels", "level", "n", "crease"],
-        "move" | "translate" | "rot" | "rotate" | "scale" | "align_z0" | "flat" => &[],
+        "move" | "translate" | "rot" | "rotate" | "rotate_local" | "scale" | "align_z0" | "flat" => &[],
         "color" => &["alpha", "opacity", "a", "faces", "tag"],
         "align" => &["axis", "mode", "val", "to"],
         "on" | "place_on" => &["base", "gap"],
@@ -1148,6 +1154,51 @@ impl<'a> Parser<'a> {
                 }
                 let (pos_args, kw_args) = args_res?;
                 let base = self.mesh_or_union(cur, &format!("line {line}: pipe into '{op_name}'"))?;
+                if op_name == "mirror_copy" {
+                    let name = head_ident
+                        .as_deref()
+                        .filter(|n| self.scene.get_part(n).is_ok())
+                        .ok_or_else(|| format!("line {line}: use named_part | mirror_copy(axis, suffix)"))?;
+                    let ctx = format!("line {line}: mirror_copy");
+                    check_allowed_kwargs(&kw_args, &["axis", "suffix"], &ctx)?;
+                    if pos_args.len() > 2 || !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                        return Err(format!("{ctx}: expected terminal mirror_copy(axis, suffix)"));
+                    }
+                    let axis_value = kw_args
+                        .get("axis")
+                        .or_else(|| pos_args.first())
+                        .ok_or_else(|| format!("{ctx}: missing axis"))?;
+                    if !matches!(axis_value, Val::Str(s) if matches!(s.as_str(), "x" | "y" | "z")) {
+                        return Err(format!("{ctx}: expected x, y or z"));
+                    }
+                    let axis = axis_letter(Some(axis_value), &ctx)?;
+                    let suffix = kw_args
+                        .get("suffix")
+                        .or_else(|| pos_args.get(1))
+                        .map(|v| v.as_str(&ctx))
+                        .transpose()?
+                        .unwrap_or("_mirror");
+                    let target = format!("{name}{suffix}");
+                    if suffix.is_empty()
+                        || !suffix.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                        || self.vars.contains_key(&target)
+                        || self.scene.get_part(&target).is_ok()
+                    {
+                        return Err(format!("{ctx}: invalid or duplicate name '{target}'"));
+                    }
+                    let mut copy = base.clone();
+                    copy.scale(match axis {
+                        'x' => Vec3::new(-1.0, 1.0, 1.0),
+                        'y' => Vec3::new(1.0, -1.0, 1.0),
+                        'z' => Vec3::new(1.0, 1.0, -1.0),
+                        _ => return Err(format!("{ctx}: expected x, y or z")),
+                    });
+                    self.scene
+                        .set_part(target.clone(), copy.clone())
+                        .map_err(|e| self.map_scene_err(&ctx, e))?;
+                    self.vars.insert(target, Val::Mesh(copy));
+                    return Ok(Val::Mesh(base));
+                }
                 let next_mesh = self.apply_pipe_op(base, &op_name, pos_args, kw_args, line)?;
                 cur = Val::Mesh(next_mesh);
             }
@@ -1657,6 +1708,67 @@ impl<'a> Parser<'a> {
 
         // Math helpers & spatial inspection queries
         match name {
+            "assert_genus" => {
+                let value = kw
+                    .get("part")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing part"))?;
+                let part = arg_names
+                    .kw
+                    .get("part")
+                    .map(String::as_str)
+                    .or_else(|| arg_names.pos.first().and_then(Option::as_deref))
+                    .or_else(|| {
+                        if let Val::Str(s) = value {
+                            Some(s.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or_else(|| format!("{ctx}: expected a named part"))?;
+                let actual = self
+                    .scene
+                    .get_invariants(part)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .genus;
+                let expected = whole_int(get_num(1, "genus", None)?, &ctx)?;
+                if actual != expected {
+                    return Err(format!("{ctx}: {part} has genus {actual}, expected {expected}"));
+                }
+                return Ok(Val::Bool(true));
+            }
+            "assert_watertight" => {
+                for (part, inv) in self.scene.invariants_map() {
+                    if !inv.watertight || inv.non_manifold_edges > 0 || !inv.consistent_winding {
+                        return Err(format!("{ctx}: {part} is not watertight"));
+                    }
+                }
+                return Ok(Val::Bool(true));
+            }
+            "airfoil" => {
+                // Closed trailing edge. Thickness and camber are lengths in the scene unit.
+                let chord = get_num(0, "chord", None)?;
+                let thick = get_num(1, "thick", None)?;
+                let camber = get_num(2, "camber", Some(0.0))?;
+                let (sin, cos) = get_num(3, "aoa", Some(0.0))?.to_radians().sin_cos();
+                if chord <= 0.0 || thick <= 0.0 || thick > chord {
+                    return Err(format!("{ctx}: require 0 < thick <= chord"));
+                }
+                let mut points = Vec::with_capacity(64);
+                for k in 0..64 {
+                    let t = 0.5 * (1.0 - (std::f64::consts::PI * k as f64 / 32.0).cos());
+                    let half = 5.0
+                        * thick
+                        * (0.2969 * t.sqrt() - 0.126 * t - 0.3516 * t * t + 0.2843 * t.powi(3) - 0.1036 * t.powi(4));
+                    let y = 4.0 * camber * t * (1.0 - t) + if k < 32 { -half } else { half };
+                    let x = chord * t;
+                    points.push(Val::List(vec![
+                        finite_result(x * cos - y * sin, &ctx)?,
+                        finite_result(x * sin + y * cos, &ctx)?,
+                    ]));
+                }
+                return Ok(Val::List(points));
+            }
             "sqrt" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sqrt(), "sqrt")?)),
             "sin" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sin(), "sin")?)),
             "cos" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.cos(), "cos")?)),
@@ -2130,7 +2242,7 @@ impl<'a> Parser<'a> {
                 let closed = kw.get("closed").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 sculta_core::primitives::make_tube(&pts, r, segs, closed, op_id).map_err(|e| format!("{ctx}: {e}"))?
             }
-            "extrude2d" => {
+            "extrude2d" | "extrude_x" | "extrude_y" => {
                 let pts = kw
                     .get("points")
                     .or_else(|| kw.get("pts"))
@@ -2166,7 +2278,7 @@ impl<'a> Parser<'a> {
                 orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
                 m
             }
-            "loft" => {
+            "loft" | "loft_x" | "loft_y" => {
                 let secs_val = kw
                     .get("sections")
                     .or_else(|| kw.get("profiles"))
@@ -2322,6 +2434,18 @@ impl<'a> Parser<'a> {
             }
         };
 
+        // Axial profiles use (Y,Z) along X and (X,Z) along Y.
+        match name {
+            "extrude_x" | "loft_x" => {
+                mesh.rotate_deg(0.0, 0.0, 90.0);
+                mesh.rotate_deg(0.0, 90.0, 0.0);
+            }
+            "extrude_y" | "loft_y" => {
+                mesh.rotate_deg(-90.0, 0.0, 0.0);
+                mesh.scale(Vec3::new(1.0, 1.0, -1.0));
+            }
+            _ => {}
+        }
         // Optional placement kwargs common to all primitives: rot=, at= (single OR multi-point!), z0=
         if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
             let rv = rot.as_vec3(&ctx)?;
@@ -2372,7 +2496,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if name != "extrude2d" {
+        if !matches!(name, "extrude2d" | "extrude_x" | "extrude_y") {
             if let Some(z0v) = kw.get("z0") {
                 let z0 = z0v.as_num(&ctx)?;
                 let bb = mesh.aabb();
@@ -2592,11 +2716,22 @@ impl<'a> Parser<'a> {
                 mesh.translate(v);
                 Ok(mesh)
             }
-            "rot" | "rotate" => {
+            "rot" | "rotate" | "rotate_local" => {
                 let rx = pos.first().map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let ry = pos.get(1).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let rz = pos.get(2).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
-                mesh.rotate_deg(rx, ry, rz);
+                if op_name == "rotate_local" {
+                    let bb = mesh.aabb();
+                    if !bb.is_valid() {
+                        return Err(format!("{ctx}: empty bounding box"));
+                    }
+                    let center = (bb.min + bb.max) * 0.5;
+                    mesh.translate(-center);
+                    mesh.rotate_deg(rx, ry, rz);
+                    mesh.translate(center);
+                } else {
+                    mesh.rotate_deg(rx, ry, rz);
+                }
                 Ok(mesh)
             }
             "scale" => {
@@ -2921,11 +3056,17 @@ pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {
 
 pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangError> {
     let toks = tokenize(src).map_err(crate::LangError::Message)?;
+    let mut p = parser(scene, toks);
+    p.run()
+        .map_err(|msg| p.invariant_err.take().unwrap_or(crate::LangError::Message(msg)))
+}
+
+fn parser(scene: &mut Scene, toks: Vec<(Tok, usize)>) -> Parser<'_> {
     let mut vars = HashMap::new();
     for (k, &v) in scene.scalars() {
         vars.insert(k.clone(), Val::Num(v));
     }
-    let mut p = Parser {
+    Parser {
         toks,
         pos: 0,
         depth: 0,
@@ -2942,6 +3083,8 @@ pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangEr
         consumed_reads: Vec::new(),
         refined_reads: Vec::new(),
         invariant_err: None,
-    };
-    p.run().map_err(|msg| p.invariant_err.take().unwrap_or(crate::LangError::Message(msg)))
+    }
 }
+
+mod report;
+pub use report::{eval_pipe_report, PipeIssue, PipeReport};
