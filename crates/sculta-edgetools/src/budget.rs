@@ -60,7 +60,7 @@ pub fn enforce_stdout_budget(
     }
 
     // Last-resort string truncation if a single text field (e.g., GBNF/spec) still overflows.
-    for key in ["spec", "text", "stepSummary", "features", "parts", "issues", "items"] {
+    for key in ["spec", "text", "stepSummary", "features", "partHashes", "parts", "issues", "items"] {
         if let Some(obj) = payload.as_object_mut() {
             if let Some(val) = obj.get_mut(key) {
                 match val {

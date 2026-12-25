@@ -578,45 +578,9 @@ pub fn make_torus_with_max_segs(
     m
 }
 
-/// Detect an open outline that could be a ring cross-section (#535). Use the
-/// same validated, deduplicated points as the mesh builder, before adding poles.
-fn revolve_fill_warning(pts: &[(f64, f64)]) -> Option<String> {
-    let (&(r0, z0), middle) = pts.split_first()?;
-    let (&(r1, z1), middle) = middle.split_last()?;
-    if middle.is_empty() || r0 <= 1e-7 || r1 <= 1e-7 || z0 == z1 {
-        return None;
-    }
-
-    // The ends must span the full height (a cup only fills its floor). Within
-    // that span a straight closing edge cuts or touches the profile if its
-    // intermediate vertices change sides or land on the edge. Check just this
-    // new edge in linear time, using local differences for translated profiles.
-    let mut side = None;
-    for &(r, z) in middle {
-        let t = (z - z0) / (z1 - z0);
-        if r <= 1e-7 || !(0.0..=1.0).contains(&t) {
-            return None;
-        }
-        let dr = r - r0;
-        let closing_dr = (r1 - r0) * t;
-        let delta = dr - closing_dr;
-        if delta.abs() <= 1e-12 * dr.abs().max(closing_dr.abs()) {
-            return None;
-        }
-        let positive = delta > 0.0;
-        if side.is_some_and(|prev| prev != positive) {
-            return None;
-        }
-        side = Some(positive);
-    }
-    Some(format!(
-        "The open revolve profile never reaches r=0, so both ends were joined to the axis. \
-         For a hollow ring, end the profile on its first point ({r0}, {z0})."
-    ))
-}
-
-/// Revolve a (radius, z) profile around Z. Open profiles close to the axis.
-/// Repeat the first point to revolve a closed loop with a hollow centre.
+/// Revolve a 2D (radius, z) profile around the Z axis to form a watertight solid of revolution.
+/// Three or more off-axis points (all r > 0) automatically enclose a hollow ring (genus=1).
+/// Include radius zero to cap a solid, or pass a two-point profile for a cylinder/cone.
 pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     make_revolve_with_warning(profile, segs, op_id).map(|(mesh, _)| mesh)
 }
@@ -664,14 +628,15 @@ pub fn make_revolve_with_max_segs(
         return Err("revolve profile collapsed to fewer than 2 distinct points".into());
     }
     let last = *pts.last().expect("revolve profile has at least 2 points");
-    let closed_loop = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
-    let warning = if closed_loop { None } else { revolve_fill_warning(&pts) };
-    if closed_loop {
+    let repeated = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
+    if repeated {
         pts.pop();
         if pts.len() < 3 {
             return Err("revolve: a closed profile needs at least three distinct points".into());
         }
     }
+    let closed_loop = repeated || (pts.len() >= 3 && pts.iter().all(|&(r, _)| r > 1e-7));
+    let warning = None;
     if !closed_loop {
         if pts[0].0 > 1e-7 {
             pts.insert(0, (0.0, pts[0].1));

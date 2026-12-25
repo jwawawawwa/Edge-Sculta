@@ -9309,6 +9309,11 @@ fn parser(scene: &mut Scene, toks: Vec<(Tok, usize)>) -> Parser<'_> {
     for (k, &v) in scene.scalars() {
         vars.insert(k.clone(), Val::Num(v));
     }
+    for name in scene.part_names() {
+        if let Ok(mesh) = scene.get_part(&name) {
+            vars.insert(name, Val::Mesh(Arc::clone(mesh)));
+        }
+    }
     let initial_dir = scene.script_dir().map(std::path::Path::to_path_buf);
     Parser {
         toks,

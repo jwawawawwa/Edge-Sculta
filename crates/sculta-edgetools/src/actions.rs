@@ -29,7 +29,7 @@ use sculta_print::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -107,6 +107,8 @@ struct LoadedModel {
     eval_notes: Vec<String>,
     eval_warnings: Vec<String>,
     timings: Vec<(String, f64)>,
+    part_hashes: BTreeMap<String, String>,
+    cache_summary: Option<Value>,
 }
 
 fn round6(v: f64) -> f64 {
@@ -159,8 +161,11 @@ fn load_model_from_request(
             &req.params,
             req.enforce_bounds,
             &input_dir,
+            strict_sandbox,
             "inline",
             req.action == ActionKind::Validate,
+            req.prev_glb.as_deref(),
+            &req.prev_hashes,
             progress,
         );
     }
@@ -202,8 +207,11 @@ fn load_model_from_request(
                 &req.params,
                 req.enforce_bounds,
                 &input_dir,
+                strict_sandbox,
                 &label,
                 req.action == ActionKind::Validate,
+                req.prev_glb.as_deref(),
+                &req.prev_hashes,
                 progress,
             )
         }
@@ -229,6 +237,8 @@ fn load_model_from_request(
                 eval_notes: Vec::new(),
                 eval_warnings: Vec::new(),
                 timings: Vec::new(),
+                part_hashes: BTreeMap::new(),
+                cache_summary: None,
             })
         }
         "glb" | "obj" | "stl" => {
@@ -288,6 +298,8 @@ fn load_model_from_request(
                 eval_notes: Vec::new(),
                 eval_warnings: Vec::new(),
                 timings: Vec::new(),
+                part_hashes: BTreeMap::new(),
+                cache_summary: None,
             })
         }
         other => Err(ActionError::new(
@@ -311,8 +323,11 @@ fn evaluate_script_sandboxed(
     params: &BTreeMap<String, f64>,
     enforce_bounds: bool,
     input_dir: &Path,
+    strict_sandbox: bool,
     label: &str,
     validate: bool,
+    prev_glb: Option<&str>,
+    prev_hashes: &BTreeMap<String, String>,
     progress: &ProgressReporter,
 ) -> Result<LoadedModel, ActionError> {
     let dialect = Dialect::parse_name(dialect_str)
@@ -333,8 +348,70 @@ fn evaluate_script_sandboxed(
     let input_sha256 = sha256_prefixed(effective_src.as_bytes());
     let mut scene = Scene::new();
     scene.strict_manifold = strict_manifold;
+    scene.enable_op_cache(64 * 1024 * 1024);
     configure_sandboxed_scene(&mut scene, &effective_src, input_dir)
         .map_err(|e| ActionError::new("SANDBOX_ERROR", e))?;
+
+    let mut reused_names: BTreeSet<String> = BTreeSet::new();
+    let (eval_src, plan_hashes) = if dialect == Dialect::Pipe {
+        let (chunks, plan) =
+            crate::part_cache::analyze_script(&effective_src, unit_opt.map(|u| u.symbol()));
+        let mut script_to_eval = effective_src.clone();
+        if let Some(prev_glb_ref) = prev_glb {
+            if !prev_hashes.is_empty() && !plan.eligible_reuse.is_empty() {
+                let candidates: BTreeSet<String> = plan
+                    .eligible_reuse
+                    .iter()
+                    .filter(|name| {
+                        let cur = plan.hashes.get(*name);
+                        let prev = prev_hashes.get(*name);
+                        matches!((cur, prev), (Some(c), Some(p)) if !c.is_empty() && c == p)
+                    })
+                    .cloned()
+                    .collect();
+                if !candidates.is_empty() {
+                    if let Ok(path) = resolve_input_file(Some(prev_glb_ref), input_dir, strict_sandbox)
+                    {
+                        if let Ok(bytes) = read_bounded_file(&path, MAX_INPUT_BYTES) {
+                            if let Ok(parts) = sculta_core::import::read_glb_parts(&bytes, None) {
+                                let target_unit = unit_opt
+                                    .or_else(|| {
+                                        plan.detected_unit
+                                            .as_deref()
+                                            .and_then(|u| Unit::parse(u).ok())
+                                    })
+                                    .unwrap_or(Unit::Meter);
+                                let scale = 1.0 / target_unit.meters_per_unit();
+                                for (part_name, mut mesh) in parts {
+                                    if candidates.contains(&part_name) {
+                                        if (scale - 1.0).abs() > 1e-12 {
+                                            mesh.scale(sculta_core::math::Vec3::new(
+                                                scale, scale, scale,
+                                            ));
+                                        }
+                                        if scene.set_part(part_name.clone(), mesh).is_ok() {
+                                            reused_names.insert(part_name);
+                                        }
+                                    }
+                                }
+                                if !reused_names.is_empty() {
+                                    let rewritten = crate::part_cache::rewrite_for_reuse(
+                                        &chunks,
+                                        &plan,
+                                        &reused_names,
+                                    );
+                                    script_to_eval = rewritten.script;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (script_to_eval, plan.hashes)
+    } else {
+        (effective_src.clone(), BTreeMap::new())
+    };
 
     progress.emit("eval", 35, "Executing Sculta geometry kernel");
     let mut timings = Vec::new();
@@ -343,20 +420,20 @@ fn evaluate_script_sandboxed(
         if let Some(unit) = unit_opt {
             scene.unit = unit;
         }
-        let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &effective_src, true);
+        let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &eval_src, true);
         if !report.issues.is_empty() {
             let code = if report.invariant_failed {
                 "INVARIANT_VIOLATION"
             } else {
                 "EVAL_FAILED"
             };
-            return Err(diagnostic_error(code, &effective_src, report.issues));
+            return Err(diagnostic_error(code, &eval_src, report.issues));
         }
         warnings = report.warnings;
         timings = report.timings;
         scene.observe(0.0, None)
     } else {
-        eval_script_with_unit_typed(&mut scene, dialect, &effective_src, unit_opt).map_err(|err| {
+        eval_script_with_unit_typed(&mut scene, dialect, &eval_src, unit_opt).map_err(|err| {
             let code = match err {
                 LangError::InvariantViolation { .. } => "INVARIANT_VIOLATION",
                 LangError::Message(_) => "EVAL_FAILED",
@@ -365,9 +442,9 @@ fn evaluate_script_sandboxed(
                 if let Some(unit) = unit_opt {
                     scene.unit = unit;
                 }
-                let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &effective_src, false);
+                let report = sculta_lang::pipeline::eval_pipe_report(&mut scene, &eval_src, false);
                 if !report.issues.is_empty() {
-                    return diagnostic_error(code, &effective_src, report.issues);
+                    return diagnostic_error(code, &eval_src, report.issues);
                 }
             }
             ActionError::new(code, err.to_string())
@@ -381,6 +458,32 @@ fn evaluate_script_sandboxed(
             "script produced zero named parts",
         ));
     }
+
+    let part_hashes: BTreeMap<String, String> = plan_hashes
+        .into_iter()
+        .filter(|(k, _)| scene.has_part(k))
+        .collect();
+    let cache_summary = if prev_glb.is_some() {
+        let live_names = scene.part_names();
+        let reused: Vec<String> = live_names
+            .iter()
+            .filter(|n| reused_names.contains(*n))
+            .cloned()
+            .collect();
+        let rebuilt: Vec<String> = live_names
+            .iter()
+            .filter(|n| !reused_names.contains(*n))
+            .cloned()
+            .collect();
+        Some(json!({
+            "reused": reused,
+            "rebuilt": rebuilt,
+            "hitCount": reused.len(),
+            "missCount": rebuilt.len(),
+        }))
+    } else {
+        None
+    };
 
     let eval_notes: Vec<String> = obs
         .text
@@ -400,6 +503,8 @@ fn evaluate_script_sandboxed(
         eval_notes,
         eval_warnings: warnings,
         timings,
+        part_hashes,
+        cache_summary,
     })
 }
 
@@ -686,6 +791,12 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
         if let Some(ref summary) = model.step_summary {
             obj.insert("stepSummary".into(), json!(summary));
         }
+        if !model.part_hashes.is_empty() && (req.emit_audit || parts.len() <= 48) {
+            obj.insert("partHashes".into(), json!(model.part_hashes));
+        }
+        if let Some(ref cs) = model.cache_summary {
+            obj.insert("cacheSummary".into(), cs.clone());
+        }
     }
 
     add_health(&mut payload, &parts);
@@ -706,6 +817,9 @@ fn run_build(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value, Ac
     // audit.json or build_full.json already contains the full array if requested.
     let compact = parts.len() > 48;
     if compact {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.remove("partHashes");
+        }
         payload["parts"] = json!(parts
             .iter()
             .filter(|p| !p.watertight || p.non_manifold_edges > 0 || p.non_manifold_verts > 0 || !p.consistent_winding)
@@ -1351,6 +1465,14 @@ fn run_validate(req: &ToolRequest, progress: &ProgressReporter) -> Result<Value,
         "action":"validate","status":"succeeded","valid":true,"partCount":parts.len(),
         "genus":parts.iter().map(|p| (&p.name,p.genus)).collect::<Vec<_>>(),
         "warnings":model.eval_warnings,"slowestPartsMs":model.timings,"artifacts":[]});
+    if let Some(obj) = payload.as_object_mut() {
+        if !model.part_hashes.is_empty() && parts.len() <= 48 {
+            obj.insert("partHashes".into(), json!(model.part_hashes));
+        }
+        if let Some(ref cs) = model.cache_summary {
+            obj.insert("cacheSummary".into(), cs.clone());
+        }
+    }
     add_health(&mut payload, &parts);
     progress.emit("done", 100, "Validation complete");
     Ok(enforce_stdout_budget(payload, "validate", None))

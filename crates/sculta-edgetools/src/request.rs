@@ -154,6 +154,8 @@ pub struct RawRequest {
     pub hole: Option<String>,
     pub shaft: Option<String>,
     pub fastener: Option<String>,
+    pub prev_glb: Option<String>,
+    pub prev_hashes: Option<BTreeMap<String, String>>,
     pub emit_audit: Option<bool>,
 }
 
@@ -197,6 +199,8 @@ pub struct ToolRequest {
     pub hole: Option<String>,
     pub shaft: Option<String>,
     pub fastener: Option<String>,
+    pub prev_glb: Option<String>,
+    pub prev_hashes: BTreeMap<String, String>,
     pub emit_audit: bool,
 }
 
@@ -236,6 +240,11 @@ impl ToolRequest {
         } else {
             action
         };
+        let prev_glb = raw.prev_glb.filter(|s| !s.trim().is_empty());
+        let prev_hashes = raw.prev_hashes.unwrap_or_default();
+        if prev_glb.is_some() && !matches!(action, ActionKind::Build | ActionKind::Validate) {
+            return Err("prev_glb is available on build/validate only".into());
+        }
         if let Some(ref outs) = raw.outputs {
             if outs.len() > MAX_OUTPUT_FILES {
                 return Err(format!(
@@ -376,6 +385,8 @@ impl ToolRequest {
             hole: raw.hole.filter(|s| !s.trim().is_empty()),
             shaft: raw.shaft.filter(|s| !s.trim().is_empty()),
             fastener: raw.fastener.filter(|s| !s.trim().is_empty()),
+            prev_glb,
+            prev_hashes,
             emit_audit: raw.emit_audit.unwrap_or(false),
         })
     }

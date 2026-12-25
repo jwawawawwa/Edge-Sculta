@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod budget;
+pub mod part_cache;
 pub mod progress;
 pub mod request;
 pub mod sandbox;

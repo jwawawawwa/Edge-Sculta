@@ -10,8 +10,8 @@ metadata:
   repository: https://github.com/wrong-nebula/sculta
 runtime:
   protocol: cli-json
-  # Before publishing 0.1.2 replace the prior release digest with the new build digest.
-  image: ghcr.io/jwawawawwa/edgetools-sculta-rs@sha256:f4215154820534fd601e049157f31b2f739fdfb3e9893cfaf2faa99e0f6060e8
+  # Pushed GHCR manifest list digest for 0.2.0.
+  image: ghcr.io/jwawawawwa/edgetools-sculta-rs@sha256:08de92d8857309afa599dde15e1e95d941af4626b84fd1e17d25ff4b6a52061f
   keepWarm: false
   entrypoint:
     - /usr/local/bin/edgetools-sculta-rs
@@ -49,7 +49,7 @@ inputSchema:
       description: "Alias for action=validate. No files or rendering."
     code:
       type: string
-      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm; # comments; // is floor-div). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; a if c else b; [e for i in range(n) if c]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), icosphere(r,subdiv=1), ellipsoid(rx,ry,rz), capsule(r,h), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]) (repeat first pt for hollow ring), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), rotate_local(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Use action='validate' for diagnostics and kind='spec_full' for all topics. Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax."
+      description: "Sculta-Pipe script (Z-up, watertight, default m; use units(\"mm\") for mm; # comments; // is floor-div). Syntax: name = prim | op (multi-line |; _tmp local; def f(a=1)=expr; a if c else b; [e for i in range(n) if c]). Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)): box(sx,sy,sz), cyl(r,h,segs=32,axis=z), cone(r0,r1,h,segs=32), sphere(r), icosphere(r,subdiv=1), ellipsoid(rx,ry,rz), capsule(r,h), torus(R,r), pipe(ro,ri,h), revolve([(r,z),...]) (3+ r>0 pts auto-ring genus=1; r=0 caps solid), extrude2d([(x,y),...],z0,z1,holes=), loft([(z,[(x,y),...]),...]), gear(z,m=,h=,bore=), thread(r0,r1,pitch,turns), text3d(\"T\",height=,depth=). Ops: add(b,at=), cut(b,at=), intersect(b), bevel(vertical|top_rim|bottom_rim|outer_rim|sharp|all,w,segs=1), shell(t,open_top=true), subsurf(levels=1,crease=false), extrude(top|bottom|sides,d), inset(faces,amt,depth=0), mirror(x|y|z), array(n,step), radial(n,r=,axis=z), move(x,y,z), rot(rx,ry,rz), rotate_local(rx,ry,rz), scale(sx,sy,sz), align(x|y|z,min|center|max,val), on(base), mat(name,color=(r,g,b),metallic=,roughness=). Use action='validate' for diagnostics and kind='spec_full' for all topics. Call action='reference', kind='spec' (or topic='deform|curves|uv|remesh|scene') for full syntax. Pitfalls: 1) units(\"mm\") at top; # comments, // is floor-div. 2) revolve: 3+ pts with all r>0 auto-close as hollow ring (genus=1); include r=0 for solid. 3) rot before move, or use rotate_local(rx,ry,rz). 4) bevel before cut; use subsurf(crease=true) on boolean seams. 5) Run action='validate' (free preflight) before build; pass prev_glb + prev_hashes for incremental rebuilds."
     input_file:
       type: string
       description: "Optional staged input path or filename inside EDGETOOLS_INPUT_DIR (/inputs): .sculta, .step/.stp, .glb, .obj, or .stl (auto-selects sole file in /inputs when omitted)."
@@ -266,6 +266,14 @@ inputSchema:
     fastener:
       type: string
       description: "ISO metric fastener size ('M2'..'M12' or 'all') for reference(kind='fastener')."
+    prev_glb:
+      type: string
+      description: "Optional previous model.glb filename in /inputs for stateless part-level incremental rebuilds (use with prev_hashes)."
+    prev_hashes:
+      type: object
+      additionalProperties:
+        type: string
+      description: "Map of part name -> sha256 hash from a previous build/validate 'partHashes' output; matching unchanged parts load from prev_glb."
     emit_audit:
       type: boolean
       default: false

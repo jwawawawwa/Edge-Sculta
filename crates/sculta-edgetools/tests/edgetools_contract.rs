@@ -266,15 +266,14 @@ fn validate_no_files_ring_health_and_comments() {
         v["output_dir"] = json!(dir);
         v["outputs"] = json!(["preview.png", "model.stl"]);
         v["emit_audit"] = json!(true);
-        v["code"] = json!("# ring (repeat first point for hollow ring in v0.5.0)\nrim = revolve([(2,0),(4,0),(4,1),(2,1),(2,0)]) # closed loop\nhub = pipe(4,2,1,segs=24) # second ring\ncap = revolve([(0,0),(1,0),(1,1),(0,1)])\nopen_warn = revolve([(2,0),(4,0),(4,1),(2,1)])\narm = box(5//2,1,1,at=(2,0,0))\n | rot(0,90,0)");
+        v["code"] = json!("# ring (3+ r>0 pts auto-close as hollow ring genus=1)\nrim = revolve([(2,0),(4,0),(4,1),(2,1),(2,0)]) # explicit closed loop\nhub = pipe(4,2,1,segs=24) # second ring\ncap = revolve([(0,0),(1,0),(1,1),(0,1)])\nauto_ring = revolve([(2,0),(4,0),(4,1),(2,1)])\narm = box(5//2,1,1,at=(2,0,0))\n | rot(0,90,0)");
         let r = run(v);
         assert_eq!(r["action"], "validate");
-        assert_eq!(r["genusCounts"], json!({"0":3,"1":2}));
+        assert_eq!(r["genusCounts"], json!({"0":2,"1":3}));
         assert_eq!(r["wtBad"], 0);
         assert_eq!(r["nmBad"], 0);
         let warns = r["warnings"].to_string();
         assert!(warns.contains("world origin"), "warns: {warns}");
-        assert!(warns.contains("hollow ring"), "warns: {warns}");
         assert!(r["slowestPartsMs"].as_array().unwrap().len() >= 3);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
@@ -402,4 +401,89 @@ fn batch_views_use_one_scene_and_respect_file_limit() {
     v["views"] = json!(["front", "iso", "left", "top", "back", "right", "quad"]);
     v["outputs"] = json!(["a.glb", "b.stl"]);
     assert!(ToolRequest::from_json_str(&v.to_string()).is_err());
+}
+
+#[test]
+fn part_hash_incremental_reuse() {
+    let dir = temp_test_dir("part_cache");
+    let progress = ProgressReporter::new(false);
+
+    let script1 = r#"units("mm")
+base = box(20, 20, 4)
+boss = cyl(4, 10, at=(0, 0, 7))
+"#;
+    let req1 = ToolRequest::from_json_str(&json!({
+        "action": "build",
+        "code": script1,
+        "output_dir": dir.to_string_lossy(),
+        "outputs": ["model.glb"]
+    }).to_string()).expect("req1");
+    let res1 = dispatch(&req1, &progress).expect("build 1 ok");
+    let h1_base = res1["partHashes"]["base"].as_str().expect("base hash");
+    let h1_boss = res1["partHashes"]["boss"].as_str().expect("boss hash");
+    assert!(h1_base.starts_with("sha256:"));
+    assert!(h1_boss.starts_with("sha256:"));
+
+    // Run 2: modify only boss; reuse base from model.glb
+    let script2 = r#"units("mm")
+base = box(20, 20, 4)
+boss = cyl(6, 12, at=(0, 0, 8))
+"#;
+    let req2 = ToolRequest::from_json_str(&json!({
+        "action": "build",
+        "code": script2,
+        "output_dir": dir.to_string_lossy(),
+        "outputs": [],
+        "prev_glb": dir.join("model.glb").to_string_lossy(),
+        "prev_hashes": res1["partHashes"]
+    }).to_string()).expect("req2");
+    let res2 = dispatch(&req2, &progress).expect("build 2 ok");
+    assert_eq!(res2["cacheSummary"]["reused"], json!(["base"]));
+    assert_eq!(res2["cacheSummary"]["rebuilt"], json!(["boss"]));
+    assert_eq!(res2["cacheSummary"]["hitCount"], 1);
+    assert_eq!(res2["cacheSummary"]["missCount"], 1);
+    assert_eq!(res2["partHashes"]["base"], h1_base);
+    assert_ne!(res2["partHashes"]["boss"], h1_boss);
+    assert_eq!(res2["wtBad"], 0);
+    assert_eq!(res2["nmBad"], 0);
+    let find_part = |res: &serde_json::Value, name: &str| {
+        res["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let base2 = find_part(&res2, "base");
+    let boss2 = find_part(&res2, "boss");
+    for (i, expected) in [20.0, 20.0, 4.0].iter().enumerate() {
+        assert!((base2["size"][i].as_f64().unwrap() - expected).abs() < 1e-3);
+    }
+    for (i, expected) in [12.0, 12.0, 12.0].iter().enumerate() {
+        assert!((boss2["size"][i].as_f64().unwrap() - expected).abs() < 1e-3);
+    }
+
+    // Run 3: downstream boolean op uses reused `base` directly from parser() pre-populated vars
+    let script3 = r#"units("mm")
+base = box(20, 20, 4)
+cap = base | cut(cyl(3, 10))
+"#;
+    let req3 = ToolRequest::from_json_str(&json!({
+        "action": "build",
+        "code": script3,
+        "output_dir": dir.to_string_lossy(),
+        "outputs": [],
+        "prev_glb": dir.join("model.glb").to_string_lossy(),
+        "prev_hashes": res1["partHashes"]
+    }).to_string()).expect("req3");
+    let res3 = dispatch(&req3, &progress).expect("build 3 ok");
+    assert_eq!(res3["cacheSummary"]["reused"], json!(["base"]));
+    assert_eq!(res3["cacheSummary"]["rebuilt"], json!(["cap"]));
+    assert_eq!(res3["wtBad"], 0);
+    assert_eq!(res3["nmBad"], 0);
+    let cap3 = find_part(&res3, "cap");
+    assert_eq!(cap3["genus"], 1);
+
+    let _ = fs::remove_dir_all(&dir);
 }
